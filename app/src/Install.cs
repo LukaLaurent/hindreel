@@ -98,8 +98,20 @@ namespace Hindreel
             string settings = Path.Combine(Program.DataDir, "settings.json");
             string dst = Path.Combine(Path.Combine(target, "data"), "settings.json");
             if (File.Exists(settings) && !File.Exists(dst)) File.Copy(settings, dst);
+            ClearWebMark(target);
             Log.Info("Installed to " + target);
             return Path.Combine(Path.Combine(target, "app"), "Hindreel.ps1");
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool DeleteFileW(string path);
+
+        public static void ClearWebMark(string dir)
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) DeleteFileW(f + ":Zone.Identifier");
+            }
+            catch (Exception ex) { Log.Warn("Web mark: " + ex.Message); }
         }
 
         private static void CopyDir(string from, string to, bool overwrite)
@@ -383,12 +395,11 @@ namespace Hindreel
             install = inst;
             installRow.Selected = inst;
             hereRow.Selected = !inst;
-            installRow.Invalidate();
-            hereRow.Invalidate();
+            installRow.Sync();
+            hereRow.Sync();
             change.Enabled = inst;
             change.Invalidate();
             pathLabel.ForeColor = inst ? Theme.P.Text : Theme.P.Faint;
-            pathLabel.BackColor = inst ? Theme.P.OrangeSoft : Theme.P.Surface2;
             string text = L.T(inst ? "wContinue" : "wStart");
             if (go.Text != text)
             {
@@ -468,7 +479,29 @@ namespace Hindreel
             this.text = text;
             Selected = selected;
             SetStyle(ControlStyles.Selectable, false);
+            Sync();
         }
+
+        public Color Fill { get { Palette p = Theme.P; return Selected ? p.OrangeSoft : (Hover ? p.HoverFill : p.Surface); } }
+
+        public void Sync()
+        {
+            Color f = Fill;
+            BackColor = f;
+            foreach (Control c in Controls) if (c is Label) c.BackColor = f;
+            Invalidate(true);
+        }
+
+        protected override void OnControlAdded(ControlEventArgs e)
+        {
+            base.OnControlAdded(e);
+            e.Control.MouseEnter += delegate { Sync(); };
+            e.Control.MouseLeave += delegate { Sync(); };
+            if (e.Control is Label) e.Control.BackColor = Fill;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Sync(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hover = IsHandleCreated && ClientRectangle.Contains(PointToClient(Cursor.Position)); Sync(); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -476,7 +509,7 @@ namespace Hindreel
             Palette p = Theme.P;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using (System.Drawing.Drawing2D.GraphicsPath path = Icons.Rounded(r, 14 * Sc))
-            using (SolidBrush br = new SolidBrush(Selected ? p.OrangeSoft : (Hover ? p.HoverFill : p.Surface)))
+            using (SolidBrush br = new SolidBrush(Fill))
             using (Pen pen = new Pen(Selected ? p.Orange : p.Border, Selected ? 1.6f * Sc : Math.Max(1f, Sc)))
             {
                 g.FillPath(br, path);
