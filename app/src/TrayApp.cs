@@ -75,7 +75,8 @@ namespace Hindreel
             memTimer.Tick += delegate { TrimMemory(); };
             memTimer.Start();
 
-            if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
+            if (Program.Packaged) { bool on = Startup.IsSet(); if (on != Cfg.StartWithWindows) { Cfg.StartWithWindows = on; Cfg.Save(); } }
+            else if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
             SystemEvents.UserPreferenceChanged += OnUserPreference;
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             SystemEvents.PowerModeChanged += OnPower;
@@ -145,7 +146,7 @@ namespace Hindreel
 
         private void UpdateTray()
         {
-            if (tray == null) return;
+            if (tray == null || exiting) return;
             Mark m = CurrentMark;
             if (m != trayMark)
             {

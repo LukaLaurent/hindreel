@@ -16,6 +16,8 @@ namespace Hindreel
         private static string version;
         private static Dictionary<string, bool> encoders;
 
+        public static string Bundled { get { return Path.Combine(Path.Combine(Program.AppRoot, "ffmpeg"), "ffmpeg.exe"); } }
+
         public static string LocalPath { get { return Path.Combine(Path.Combine(Program.DataDir, "ffmpeg"), "ffmpeg.exe"); } }
 
         public static string Exe
@@ -24,6 +26,7 @@ namespace Hindreel
             {
                 string custom = Program.App != null ? Program.App.Cfg.FfmpegPath : null;
                 if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
+                if (Program.IsExe && File.Exists(Bundled)) return Bundled;
                 if (File.Exists(LocalPath)) return LocalPath;
                 string env = Environment.GetEnvironmentVariable("PATH") ?? "";
                 foreach (string dir in env.Split(';'))
@@ -68,6 +71,7 @@ namespace Hindreel
                         int dash = v.IndexOf("-essentials");
                         if (dash < 0) dash = v.IndexOf("-full");
                         if (dash > 0) v = v.Substring(0, dash);
+                        if (v.Length > 1 && v[0] == 'n' && char.IsDigit(v[1])) { v = v.Substring(1); int d2 = v.IndexOf('-'); if (d2 > 0) v = v.Substring(0, d2); }
                     }
                 }
                 version = v;

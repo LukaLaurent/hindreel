@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Hindreel")]
-[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace Hindreel
 {
@@ -21,13 +23,29 @@ namespace Hindreel
         internal static TrayApp App;
         internal static Form Splash;
         internal static readonly bool Test = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HINDREEL_HOME"));
+        internal static bool IsExe;
+        internal static string PackageFamily;
+        internal static bool Packaged { get { return PackageFamily != null; } }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int GetCurrentPackageFamilyName(ref uint length, StringBuilder name);
+
+        private static string FindPackage()
+        {
+            try
+            {
+                uint len = 256;
+                StringBuilder sb = new StringBuilder((int)len);
+                return GetCurrentPackageFamilyName(ref len, sb) == 0 && sb.Length > 0 ? sb.ToString() : null;
+            }
+            catch { return null; }
+        }
 
         public static string Version
         {
             get { Version v = typeof(Program).Assembly.GetName().Version; return v.Major + "." + v.Minor + "." + v.Build; }
         }
 
-        internal static string AppRoot { get { return Path.GetDirectoryName(AppDir); } }
+        internal static string AppRoot { get { return IsExe ? AppDir : Path.GetDirectoryName(AppDir); } }
         internal static string DataDir { get { return Path.Combine(Root, "data"); } }
         internal static string LogsDir { get { return Path.Combine(Root, "logs"); } }
         internal static string AssetsDir { get { return Path.Combine(AppRoot, "assets"); } }
@@ -40,15 +58,30 @@ namespace Hindreel
                    "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"";
         }
 
-        internal static string LaunchCommand { get { return "\"" + LauncherExe + "\" " + ArgsFor(Script); } }
+        internal static string LaunchCommand { get { return IsExe ? "\"" + Script + "\"" : "\"" + LauncherExe + "\" " + ArgsFor(Script); } }
+
+        public static int RunFromExe(string exe, string[] args)
+        {
+            IsExe = true;
+            PackageFamily = FindPackage();
+            string home = null;
+            if (PackageFamily != null) home = Path.Combine(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages"), PackageFamily), "LocalState");
+            if (PackageFamily != null && Startup.LaunchedByTask()) { string[] b = new string[(args ?? new string[0]).Length + 1]; if (args != null) args.CopyTo(b, 0); b[b.Length - 1] = "--autostart"; args = b; }
+            return Run(exe, args, null, home);
+        }
 
         public static int RunFromScript(string scriptPath, string[] args, object splash)
+        {
+            return Run(scriptPath, args, splash, null);
+        }
+
+        private static int Run(string scriptPath, string[] args, object splash, string fixedRoot)
         {
             Script = scriptPath;
             AppDir = Path.GetDirectoryName(scriptPath);
             Splash = splash as Form;
             string home = Environment.GetEnvironmentVariable("HINDREEL_HOME");
-            Root = string.IsNullOrEmpty(home) ? Path.GetDirectoryName(AppDir) : home;
+            Root = fixedRoot ?? (string.IsNullOrEmpty(home) ? AppRoot : home);
             try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
 
             List<string> a = new List<string>(args ?? new string[0]);
@@ -57,6 +90,8 @@ namespace Hindreel
             if (render >= 0 && render + 1 < a.Count) { DevTools.Render(a[render + 1]); return 0; }
             int assets = a.IndexOf("--write-assets");
             if (assets >= 0 && assets + 1 < a.Count) { Install.WriteAssets(a[assets + 1]); return 0; }
+            int tiles = a.IndexOf("--store-images");
+            if (tiles >= 0 && tiles + 1 < a.Count) { Install.WriteStoreImages(a[tiles + 1]); return 0; }
             int test = a.IndexOf("--selftest");
             if (test >= 0) return DevTools.SelfTest(test + 1 < a.Count ? a[test + 1] : "");
             bool autostart = a.Contains("--autostart");
@@ -198,6 +233,7 @@ namespace Hindreel
 
         public static void Set(bool on)
         {
+            if (Program.Packaged) { StoreCall("Set", on); return; }
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -212,6 +248,7 @@ namespace Hindreel
 
         public static bool IsSet()
         {
+            if (Program.Packaged) { object r = StoreCall("IsSet", null); return r is bool && (bool)r; }
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
@@ -223,8 +260,23 @@ namespace Hindreel
             catch { return false; }
         }
 
+        public static bool LaunchedByTask() { object r = StoreCall("AtStartup", null); return r is bool && (bool)r; }
+
+        private static object StoreCall(string name, object arg)
+        {
+            try
+            {
+                Type t = typeof(Program).Assembly.GetType("Hindreel.StoreTask");
+                if (t == null) return null;
+                MethodInfo m = t.GetMethod(name);
+                return m.Invoke(null, m.GetParameters().Length == 0 ? null : new[] { arg });
+            }
+            catch (Exception ex) { Log.Warn("Startup task: " + (ex.InnerException ?? ex).Message); return null; }
+        }
+
         public static void Remove()
         {
+            if (Program.Packaged) return;
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))

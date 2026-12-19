@@ -325,7 +325,7 @@ namespace Hindreel
                 case "amd": return "-c:v h264_amf -usage lowlatency -quality speed -rc cbr" + rate;
                 case "intel": return "-c:v h264_qsv -preset veryfast -look_ahead 0" + rate;
                 case "windows": return "-c:v h264_mf -hw_encoding 1 -rate_control cbr -scenario display_remoting" + rate;
-                default: return "-c:v libx264 -preset ultrafast -tune zerolatency -sc_threshold 0 -keyint_min " + fps + rate;
+                default: return Ffmpeg.HasEncoder("libx264") ? "-c:v libx264 -preset ultrafast -tune zerolatency -sc_threshold 0 -keyint_min " + fps + rate : "-c:v libopenh264 -allow_skip_frames 1" + rate;
             }
         }
 

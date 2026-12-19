@@ -1315,6 +1315,8 @@ namespace Hindreel
         private static string version;
         private static Dictionary<string, bool> encoders;
 
+        public static string Bundled { get { return Path.Combine(Path.Combine(Program.AppRoot, "ffmpeg"), "ffmpeg.exe"); } }
+
         public static string LocalPath { get { return Path.Combine(Path.Combine(Program.DataDir, "ffmpeg"), "ffmpeg.exe"); } }
 
         public static string Exe
@@ -1323,6 +1325,7 @@ namespace Hindreel
             {
                 string custom = Program.App != null ? Program.App.Cfg.FfmpegPath : null;
                 if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
+                if (Program.IsExe && File.Exists(Bundled)) return Bundled;
                 if (File.Exists(LocalPath)) return LocalPath;
                 string env = Environment.GetEnvironmentVariable("PATH") ?? "";
                 foreach (string dir in env.Split(';'))
@@ -1367,6 +1370,7 @@ namespace Hindreel
                         int dash = v.IndexOf("-essentials");
                         if (dash < 0) dash = v.IndexOf("-full");
                         if (dash > 0) v = v.Substring(0, dash);
+                        if (v.Length > 1 && v[0] == 'n' && char.IsDigit(v[1])) { v = v.Substring(1); int d2 = v.IndexOf('-'); if (d2 > 0) v = v.Substring(0, d2); }
                     }
                 }
                 version = v;
@@ -1957,7 +1961,7 @@ namespace Hindreel
 
         public static bool IsInstalledCopy { get { return Same(Program.AppRoot, InstalledFolder); } }
 
-        public static bool NeedsWelcome { get { return !IsInstalledCopy && !File.Exists(FlagPath); } }
+        public static bool NeedsWelcome { get { return !Program.IsExe && !IsInstalledCopy && !File.Exists(FlagPath); } }
 
         public static void MarkAsked()
         {
@@ -2044,7 +2048,7 @@ namespace Hindreel
 
         public static void RefreshShortcuts()
         {
-            if (!IsInstalledCopy) return;
+            if (Program.IsExe || !IsInstalledCopy) return;
             try
             {
                 if (File.Exists(DesktopPath)) Create(DesktopPath, Program.Script, Program.AppRoot);
@@ -2105,27 +2109,48 @@ namespace Hindreel
             Log.Info("Shortcut removed: " + lnk);
         }
 
+        public static bool StoreShortcut { get { return File.Exists(DesktopPath); } }
+
+        public static void SetStoreShortcut(bool on)
+        {
+            try
+            {
+                if (!on) { Remove(DesktopPath); return; }
+                string ico = Path.Combine(Program.DataDir, "Hindreel.ico");
+                WriteIcon(ico);
+                Link(DesktopPath, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    "shell:AppsFolder\\" + Program.PackageFamily + "!Hindreel", Program.DataDir, ico, 1);
+                Log.Info("Shortcut created: " + DesktopPath);
+            }
+            catch (Exception ex) { Log.Warn("Desktop shortcut: " + ex.Message); }
+        }
+
         private static void Create(string lnk, string script, string root)
         {
             Directory.CreateDirectory(LocalDir);
             WriteIcon(IconPath);
+            Link(lnk, Program.LauncherExe, Program.ArgsFor(script), root, IconPath, 7);
+            Log.Info("Shortcut created: " + lnk);
+        }
+
+        private static void Link(string lnk, string target, string args, string root, string icon, int style)
+        {
             Type t = Type.GetTypeFromProgID("WScript.Shell");
             object shell = Activator.CreateInstance(t);
             try
             {
                 object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
                 Type st = sc.GetType();
-                st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { Program.LauncherExe });
-                st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { Program.ArgsFor(script) });
+                st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
+                st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { args });
                 st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { root });
                 st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "Hindreel" });
-                st.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, sc, new object[] { 7 });
-                st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { IconPath + ",0" });
+                st.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, sc, new object[] { style });
+                st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon + ",0" });
                 st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
                 Marshal.FinalReleaseComObject(sc);
             }
             finally { Marshal.FinalReleaseComObject(shell); }
-            Log.Info("Shortcut created: " + lnk);
         }
 
         public static void WriteIcon(string path)
@@ -2159,6 +2184,38 @@ namespace Hindreel
                     offset += images[i].Length;
                 }
                 foreach (byte[] img in images) w.Write(img);
+            }
+        }
+
+        public static void WriteStoreImages(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Tile(dir, "StoreLogo.png", 50, 50, 1f);
+            Tile(dir, "Square44x44Logo.png", 44, 44, 1f);
+            foreach (int s in new[] { 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256 })
+            {
+                Tile(dir, "Square44x44Logo.targetsize-" + s + ".png", s, s, 1f);
+                Tile(dir, "Square44x44Logo.targetsize-" + s + "_altform-unplated.png", s, s, 1f);
+                Tile(dir, "Square44x44Logo.targetsize-" + s + "_altform-lightunplated.png", s, s, 1f);
+            }
+            Tile(dir, "SmallTile.png", 71, 71, 0.8f);
+            Tile(dir, "Square150x150Logo.png", 150, 150, 0.66f);
+            Tile(dir, "Wide310x150Logo.png", 310, 150, 0.66f);
+            Tile(dir, "LargeTile.png", 310, 310, 0.66f);
+            Tile(dir, "SplashScreen.png", 620, 300, 0.5f);
+        }
+
+        private static void Tile(string dir, string name, int w, int h, float part)
+        {
+            int s = (int)Math.Round(Math.Min(w, h) * part);
+            using (Bitmap b = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+            using (Graphics g = Graphics.FromImage(b))
+            using (Bitmap icon = Icons.App(s, Mark.Ready))
+            {
+                g.Clear(Color.Transparent);
+                Icons.Smooth(g);
+                g.DrawImage(icon, (w - s) / 2, (h - s) / 2, s, s);
+                b.Save(Path.Combine(dir, name), ImageFormat.Png);
             }
         }
 
@@ -3642,7 +3699,7 @@ namespace Hindreel
         {
             Settings c = app.Cfg;
             Palette p = Theme.P;
-            int[] hs = { D(64), D(64), D(76), D(76), D(64), D(76) };
+            int[] hs = Program.IsExe && !Program.Packaged ? new[] { D(64), D(64), D(76), D(76), D(64) } : new[] { D(64), D(64), D(76), D(76), D(64), D(76) };
             Card card = Rows(top, hs);
             Row(card, 0, hs[0], L.T("language"), null, Seg(new[] { "English", "Français" }, c.Language == "fr" ? 1 : 0, delegate(int i) { app.SetLanguage(i == 1 ? "fr" : "en"); }), Color.Empty);
             string[] th = { "light", "system", "dark" };
@@ -3651,7 +3708,9 @@ namespace Hindreel
             string ver = Ffmpeg.Ready ? "FFmpeg " + Ffmpeg.Version : L.T("ffMissing");
             Row(card, Offset(hs, 3), hs[3], L.T("ffmpeg"), ver, new PillButton(sc, L.T("change"), false, delegate { app.PickFfmpeg(this); }, 34), Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("logs"), null, new PillButton(sc, L.T("open"), false, delegate { Directory.CreateDirectory(Program.LogsDir); Program.OpenPath(Program.LogsDir); }, 34), Color.Empty);
-            if (Install.IsInstalledCopy)
+            if (Program.Packaged) Row(card, Offset(hs, 5), hs[5], L.T("wDesktop"), null, Tog(Install.StoreShortcut, delegate(bool v) { Install.SetStoreShortcut(v); }), Color.Empty);
+            else if (Program.IsExe) { }
+            else if (Install.IsInstalledCopy)
             {
                 PillButton un = new PillButton(sc, L.T("uninstall"), false, delegate { Uninstall(); }, 34);
                 Row(card, Offset(hs, 5), hs[5], L.T("uninstallTitle"), L.T("uninstallHint"), un, Color.Empty);
@@ -4257,12 +4316,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Hindreel")]
-[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace Hindreel
 {
@@ -4275,13 +4336,29 @@ namespace Hindreel
         internal static TrayApp App;
         internal static Form Splash;
         internal static readonly bool Test = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HINDREEL_HOME"));
+        internal static bool IsExe;
+        internal static string PackageFamily;
+        internal static bool Packaged { get { return PackageFamily != null; } }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int GetCurrentPackageFamilyName(ref uint length, StringBuilder name);
+
+        private static string FindPackage()
+        {
+            try
+            {
+                uint len = 256;
+                StringBuilder sb = new StringBuilder((int)len);
+                return GetCurrentPackageFamilyName(ref len, sb) == 0 && sb.Length > 0 ? sb.ToString() : null;
+            }
+            catch { return null; }
+        }
 
         public static string Version
         {
             get { Version v = typeof(Program).Assembly.GetName().Version; return v.Major + "." + v.Minor + "." + v.Build; }
         }
 
-        internal static string AppRoot { get { return Path.GetDirectoryName(AppDir); } }
+        internal static string AppRoot { get { return IsExe ? AppDir : Path.GetDirectoryName(AppDir); } }
         internal static string DataDir { get { return Path.Combine(Root, "data"); } }
         internal static string LogsDir { get { return Path.Combine(Root, "logs"); } }
         internal static string AssetsDir { get { return Path.Combine(AppRoot, "assets"); } }
@@ -4294,15 +4371,30 @@ namespace Hindreel
                    "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"";
         }
 
-        internal static string LaunchCommand { get { return "\"" + LauncherExe + "\" " + ArgsFor(Script); } }
+        internal static string LaunchCommand { get { return IsExe ? "\"" + Script + "\"" : "\"" + LauncherExe + "\" " + ArgsFor(Script); } }
+
+        public static int RunFromExe(string exe, string[] args)
+        {
+            IsExe = true;
+            PackageFamily = FindPackage();
+            string home = null;
+            if (PackageFamily != null) home = Path.Combine(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages"), PackageFamily), "LocalState");
+            if (PackageFamily != null && Startup.LaunchedByTask()) { string[] b = new string[(args ?? new string[0]).Length + 1]; if (args != null) args.CopyTo(b, 0); b[b.Length - 1] = "--autostart"; args = b; }
+            return Run(exe, args, null, home);
+        }
 
         public static int RunFromScript(string scriptPath, string[] args, object splash)
+        {
+            return Run(scriptPath, args, splash, null);
+        }
+
+        private static int Run(string scriptPath, string[] args, object splash, string fixedRoot)
         {
             Script = scriptPath;
             AppDir = Path.GetDirectoryName(scriptPath);
             Splash = splash as Form;
             string home = Environment.GetEnvironmentVariable("HINDREEL_HOME");
-            Root = string.IsNullOrEmpty(home) ? Path.GetDirectoryName(AppDir) : home;
+            Root = fixedRoot ?? (string.IsNullOrEmpty(home) ? AppRoot : home);
             try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
 
             List<string> a = new List<string>(args ?? new string[0]);
@@ -4311,6 +4403,8 @@ namespace Hindreel
             if (render >= 0 && render + 1 < a.Count) { DevTools.Render(a[render + 1]); return 0; }
             int assets = a.IndexOf("--write-assets");
             if (assets >= 0 && assets + 1 < a.Count) { Install.WriteAssets(a[assets + 1]); return 0; }
+            int tiles = a.IndexOf("--store-images");
+            if (tiles >= 0 && tiles + 1 < a.Count) { Install.WriteStoreImages(a[tiles + 1]); return 0; }
             int test = a.IndexOf("--selftest");
             if (test >= 0) return DevTools.SelfTest(test + 1 < a.Count ? a[test + 1] : "");
             bool autostart = a.Contains("--autostart");
@@ -4452,6 +4546,7 @@ namespace Hindreel
 
         public static void Set(bool on)
         {
+            if (Program.Packaged) { StoreCall("Set", on); return; }
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -4466,6 +4561,7 @@ namespace Hindreel
 
         public static bool IsSet()
         {
+            if (Program.Packaged) { object r = StoreCall("IsSet", null); return r is bool && (bool)r; }
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
@@ -4477,8 +4573,23 @@ namespace Hindreel
             catch { return false; }
         }
 
+        public static bool LaunchedByTask() { object r = StoreCall("AtStartup", null); return r is bool && (bool)r; }
+
+        private static object StoreCall(string name, object arg)
+        {
+            try
+            {
+                Type t = typeof(Program).Assembly.GetType("Hindreel.StoreTask");
+                if (t == null) return null;
+                MethodInfo m = t.GetMethod(name);
+                return m.Invoke(null, m.GetParameters().Length == 0 ? null : new[] { arg });
+            }
+            catch (Exception ex) { Log.Warn("Startup task: " + (ex.InnerException ?? ex).Message); return null; }
+        }
+
         public static void Remove()
         {
+            if (Program.Packaged) return;
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -4817,7 +4928,7 @@ namespace Hindreel
                 case "amd": return "-c:v h264_amf -usage lowlatency -quality speed -rc cbr" + rate;
                 case "intel": return "-c:v h264_qsv -preset veryfast -look_ahead 0" + rate;
                 case "windows": return "-c:v h264_mf -hw_encoding 1 -rate_control cbr -scenario display_remoting" + rate;
-                default: return "-c:v libx264 -preset ultrafast -tune zerolatency -sc_threshold 0 -keyint_min " + fps + rate;
+                default: return Ffmpeg.HasEncoder("libx264") ? "-c:v libx264 -preset ultrafast -tune zerolatency -sc_threshold 0 -keyint_min " + fps + rate : "-c:v libopenh264 -allow_skip_frames 1" + rate;
             }
         }
 
@@ -5694,7 +5805,8 @@ namespace Hindreel
             memTimer.Tick += delegate { TrimMemory(); };
             memTimer.Start();
 
-            if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
+            if (Program.Packaged) { bool on = Startup.IsSet(); if (on != Cfg.StartWithWindows) { Cfg.StartWithWindows = on; Cfg.Save(); } }
+            else if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
             SystemEvents.UserPreferenceChanged += OnUserPreference;
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             SystemEvents.PowerModeChanged += OnPower;
@@ -5764,7 +5876,7 @@ namespace Hindreel
 
         private void UpdateTray()
         {
-            if (tray == null) return;
+            if (tray == null || exiting) return;
             Mark m = CurrentMark;
             if (m != trayMark)
             {

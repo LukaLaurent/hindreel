@@ -820,7 +820,7 @@ namespace Hindreel
         {
             Settings c = app.Cfg;
             Palette p = Theme.P;
-            int[] hs = { D(64), D(64), D(76), D(76), D(64), D(76) };
+            int[] hs = Program.IsExe && !Program.Packaged ? new[] { D(64), D(64), D(76), D(76), D(64) } : new[] { D(64), D(64), D(76), D(76), D(64), D(76) };
             Card card = Rows(top, hs);
             Row(card, 0, hs[0], L.T("language"), null, Seg(new[] { "English", "Français" }, c.Language == "fr" ? 1 : 0, delegate(int i) { app.SetLanguage(i == 1 ? "fr" : "en"); }), Color.Empty);
             string[] th = { "light", "system", "dark" };
@@ -829,7 +829,9 @@ namespace Hindreel
             string ver = Ffmpeg.Ready ? "FFmpeg " + Ffmpeg.Version : L.T("ffMissing");
             Row(card, Offset(hs, 3), hs[3], L.T("ffmpeg"), ver, new PillButton(sc, L.T("change"), false, delegate { app.PickFfmpeg(this); }, 34), Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("logs"), null, new PillButton(sc, L.T("open"), false, delegate { Directory.CreateDirectory(Program.LogsDir); Program.OpenPath(Program.LogsDir); }, 34), Color.Empty);
-            if (Install.IsInstalledCopy)
+            if (Program.Packaged) Row(card, Offset(hs, 5), hs[5], L.T("wDesktop"), null, Tog(Install.StoreShortcut, delegate(bool v) { Install.SetStoreShortcut(v); }), Color.Empty);
+            else if (Program.IsExe) { }
+            else if (Install.IsInstalledCopy)
             {
                 PillButton un = new PillButton(sc, L.T("uninstall"), false, delegate { Uninstall(); }, 34);
                 Row(card, Offset(hs, 5), hs[5], L.T("uninstallTitle"), L.T("uninstallHint"), un, Color.Empty);

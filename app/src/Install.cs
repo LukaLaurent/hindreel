@@ -73,7 +73,7 @@ namespace Hindreel
 
         public static bool IsInstalledCopy { get { return Same(Program.AppRoot, InstalledFolder); } }
 
-        public static bool NeedsWelcome { get { return !IsInstalledCopy && !File.Exists(FlagPath); } }
+        public static bool NeedsWelcome { get { return !Program.IsExe && !IsInstalledCopy && !File.Exists(FlagPath); } }
 
         public static void MarkAsked()
         {
@@ -160,7 +160,7 @@ namespace Hindreel
 
         public static void RefreshShortcuts()
         {
-            if (!IsInstalledCopy) return;
+            if (Program.IsExe || !IsInstalledCopy) return;
             try
             {
                 if (File.Exists(DesktopPath)) Create(DesktopPath, Program.Script, Program.AppRoot);
@@ -221,27 +221,48 @@ namespace Hindreel
             Log.Info("Shortcut removed: " + lnk);
         }
 
+        public static bool StoreShortcut { get { return File.Exists(DesktopPath); } }
+
+        public static void SetStoreShortcut(bool on)
+        {
+            try
+            {
+                if (!on) { Remove(DesktopPath); return; }
+                string ico = Path.Combine(Program.DataDir, "Hindreel.ico");
+                WriteIcon(ico);
+                Link(DesktopPath, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    "shell:AppsFolder\\" + Program.PackageFamily + "!Hindreel", Program.DataDir, ico, 1);
+                Log.Info("Shortcut created: " + DesktopPath);
+            }
+            catch (Exception ex) { Log.Warn("Desktop shortcut: " + ex.Message); }
+        }
+
         private static void Create(string lnk, string script, string root)
         {
             Directory.CreateDirectory(LocalDir);
             WriteIcon(IconPath);
+            Link(lnk, Program.LauncherExe, Program.ArgsFor(script), root, IconPath, 7);
+            Log.Info("Shortcut created: " + lnk);
+        }
+
+        private static void Link(string lnk, string target, string args, string root, string icon, int style)
+        {
             Type t = Type.GetTypeFromProgID("WScript.Shell");
             object shell = Activator.CreateInstance(t);
             try
             {
                 object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
                 Type st = sc.GetType();
-                st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { Program.LauncherExe });
-                st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { Program.ArgsFor(script) });
+                st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
+                st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { args });
                 st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { root });
                 st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "Hindreel" });
-                st.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, sc, new object[] { 7 });
-                st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { IconPath + ",0" });
+                st.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, sc, new object[] { style });
+                st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon + ",0" });
                 st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
                 Marshal.FinalReleaseComObject(sc);
             }
             finally { Marshal.FinalReleaseComObject(shell); }
-            Log.Info("Shortcut created: " + lnk);
         }
 
         public static void WriteIcon(string path)
@@ -275,6 +296,38 @@ namespace Hindreel
                     offset += images[i].Length;
                 }
                 foreach (byte[] img in images) w.Write(img);
+            }
+        }
+
+        public static void WriteStoreImages(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Tile(dir, "StoreLogo.png", 50, 50, 1f);
+            Tile(dir, "Square44x44Logo.png", 44, 44, 1f);
+            foreach (int s in new[] { 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256 })
+            {
+                Tile(dir, "Square44x44Logo.targetsize-" + s + ".png", s, s, 1f);
+                Tile(dir, "Square44x44Logo.targetsize-" + s + "_altform-unplated.png", s, s, 1f);
+                Tile(dir, "Square44x44Logo.targetsize-" + s + "_altform-lightunplated.png", s, s, 1f);
+            }
+            Tile(dir, "SmallTile.png", 71, 71, 0.8f);
+            Tile(dir, "Square150x150Logo.png", 150, 150, 0.66f);
+            Tile(dir, "Wide310x150Logo.png", 310, 150, 0.66f);
+            Tile(dir, "LargeTile.png", 310, 310, 0.66f);
+            Tile(dir, "SplashScreen.png", 620, 300, 0.5f);
+        }
+
+        private static void Tile(string dir, string name, int w, int h, float part)
+        {
+            int s = (int)Math.Round(Math.Min(w, h) * part);
+            using (Bitmap b = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+            using (Graphics g = Graphics.FromImage(b))
+            using (Bitmap icon = Icons.App(s, Mark.Ready))
+            {
+                g.Clear(Color.Transparent);
+                Icons.Smooth(g);
+                g.DrawImage(icon, (w - s) / 2, (h - s) / 2, s, s);
+                b.Save(Path.Combine(dir, name), ImageFormat.Png);
             }
         }
 
