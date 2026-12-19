@@ -138,8 +138,18 @@ namespace Hindreel
             bool now = IsHandleCreated && ClientRectangle.Contains(PointToClient(Cursor.Position));
             if (now == hot) return;
             hot = now;
-            BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
+            foreach (Control c in Controls) c.BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
             Invalidate(true);
+        }
+
+        protected void PaintBase(Graphics g)
+        {
+            g.Clear(Theme.P.Surface);
+            Icons.Smooth(g);
+            if (!hot) return;
+            using (GraphicsPath path = Icons.Rounded(new RectangleF(0, 0, Width - 1, Height - 1), 10 * Sc))
+            using (SolidBrush br = new SolidBrush(Theme.P.Surface2))
+                g.FillPath(br, path);
         }
     }
 

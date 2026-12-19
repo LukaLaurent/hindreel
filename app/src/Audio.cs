@@ -168,6 +168,7 @@ namespace Hindreel
 
         public readonly string PipePath;
         public volatile float Level;
+        public volatile string[] Muted;
 
         public AudioSource(string label, int flow, string deviceId, float gain)
         {
@@ -197,6 +198,11 @@ namespace Hindreel
             public bool Float;
             public double Phase;
             public float LastL, LastR;
+            public readonly List<float> Buf = new List<float>();
+            public EventWaitHandle Ev;
+            public int Pid;
+            public bool Exclude;
+            public long LastData = -100000;
 
             public void Dispose()
             {
@@ -204,7 +210,8 @@ namespace Hindreel
                 if (Reader != null) Marshal.ReleaseComObject(Reader);
                 if (Client != null) Marshal.ReleaseComObject(Client);
                 if (Device != null) Marshal.ReleaseComObject(Device);
-                Reader = null; Client = null; Device = null;
+                if (Ev != null) Ev.Dispose();
+                Reader = null; Client = null; Device = null; Ev = null;
             }
         }
 
@@ -281,52 +288,142 @@ namespace Hindreel
             return id;
         }
 
+        private Capture OpenApp(int pid, bool exclude)
+        {
+            Capture c = new Capture();
+            try
+            {
+                c.Client = AppAudio.Open(pid, exclude, out c.Ev);
+                c.Channels = 2;
+                c.Bits = 32;
+                c.Float = true;
+                c.SourceRate = Rate;
+                c.Pid = pid;
+                c.Exclude = exclude;
+                Guid rid = typeof(IAudioCaptureClient).GUID;
+                object r;
+                Check(c.Client.GetService(ref rid, out r), "GetService");
+                c.Reader = (IAudioCaptureClient)r;
+                Check(c.Client.Start(), "Start");
+                return c;
+            }
+            catch
+            {
+                c.Dispose();
+                throw;
+            }
+        }
+
+        private void Reconcile(List<Capture> apps, AppPlan plan)
+        {
+            for (int i = apps.Count - 1; i >= 0; i--)
+            {
+                Capture c = apps[i];
+                bool keep = plan.Exclude != 0 ? c.Exclude && c.Pid == plan.Exclude : !c.Exclude && plan.Include.Contains(c.Pid);
+                if (!keep) { c.Dispose(); apps.RemoveAt(i); }
+            }
+            List<int> want = new List<int>();
+            if (plan.Exclude != 0) want.Add(plan.Exclude); else want.AddRange(plan.Include);
+            foreach (int pid in want)
+            {
+                bool have = false;
+                foreach (Capture c in apps) if (c.Pid == pid) { have = true; break; }
+                if (have) continue;
+                try { apps.Add(OpenApp(pid, plan.Exclude != 0)); }
+                catch (Exception ex) { Log.Warn("Audio " + label + ": app " + pid + ": " + ex.Message); }
+            }
+        }
+
+        private static string Describe(AppPlan plan)
+        {
+            if (plan == null) return "all apps";
+            if (plan.Exclude != 0) return "all apps except process " + plan.Exclude;
+            return plan.Include.Count == 0 ? "no app" : "only processes " + string.Join(", ", plan.Include.ConvertAll(delegate(int p) { return p.ToString(); }).ToArray());
+        }
+
         private void Run()
         {
             IMMDeviceEnumerator en = null;
             Capture cap = null;
+            List<Capture> apps = new List<Capture>();
             try
             {
                 IAsyncResult ar = pipe.BeginWaitForConnection(null, null);
                 while (!ar.AsyncWaitHandle.WaitOne(200)) if (stop) return;
                 pipe.EndWaitForConnection(ar);
                 en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
-                List<float> pending = new List<float>(Rate);
                 byte[] outBuf = new byte[Rate * 8];
+                float[] mix = new float[Rate * 2];
                 Stopwatch clock = Stopwatch.StartNew();
                 long written = 0;
-                long nextRetry = 0, nextDefaultCheck = 2000;
+                long nextRetry = 0, nextDefaultCheck = 2000, nextPlan = 0;
                 int failures = 0;
+                string planKey = "S";
                 while (!stop)
                 {
                     long now = clock.ElapsedMilliseconds;
-                    if (cap == null && now >= nextRetry)
+                    if (flow == AudioDevices.Render && now >= nextPlan)
                     {
-                        try { cap = Open(en); failures = 0; }
-                        catch (Exception ex)
+                        nextPlan = now + 2000;
+                        AppPlan plan = null;
+                        try { plan = AppAudio.Plan(Muted); }
+                        catch (Exception ex) { Log.Warn("Audio " + label + ": " + ex.Message); }
+                        string key = plan == null ? "S" : plan.Key;
+                        if (key != planKey)
                         {
-                            if (failures++ < 3) Log.Warn("Audio " + label + ": " + ex.Message);
-                            cap = null;
+                            planKey = key;
+                            if (plan == null)
+                            {
+                                foreach (Capture c in apps) c.Dispose();
+                                apps.Clear();
+                                nextRetry = 0;
+                            }
+                            else
+                            {
+                                if (cap != null) { cap.Dispose(); cap = null; }
+                                Reconcile(apps, plan);
+                                int wanted = plan.Exclude != 0 ? 1 : plan.Include.Count;
+                                if (apps.Count == 0 && wanted > 0)
+                                {
+                                    Log.Warn("Audio " + label + ": app capture failed, recording all apps");
+                                    planKey = "S";
+                                    nextPlan = now + 30000;
+                                    nextRetry = 0;
+                                }
+                            }
+                            Log.Info("Audio " + label + ": " + (planKey == "S" ? "all apps" : Describe(plan)));
                         }
-                        nextRetry = now + 2000;
                     }
-                    if (cap != null && deviceId == null && now >= nextDefaultCheck)
+                    if (planKey == "S")
                     {
-                        nextDefaultCheck = now + 2000;
-                        string def = DefaultId(en);
-                        if (def != null && def != cap.Id)
+                        if (cap == null && now >= nextRetry)
                         {
-                            Log.Info("Audio " + label + ": default device changed");
-                            cap.Dispose();
-                            cap = null;
-                            nextRetry = 0;
-                            continue;
+                            try { cap = Open(en); failures = 0; }
+                            catch (Exception ex)
+                            {
+                                if (failures++ < 3) Log.Warn("Audio " + label + ": " + ex.Message);
+                                cap = null;
+                            }
+                            nextRetry = now + 2000;
+                        }
+                        if (cap != null && deviceId == null && now >= nextDefaultCheck)
+                        {
+                            nextDefaultCheck = now + 2000;
+                            string def = DefaultId(en);
+                            if (def != null && def != cap.Id)
+                            {
+                                Log.Info("Audio " + label + ": default device changed");
+                                cap.Dispose();
+                                cap = null;
+                                nextRetry = 0;
+                                continue;
+                            }
                         }
                     }
                     bool got = false;
                     if (cap != null)
                     {
-                        try { got = Drain(cap, pending); }
+                        try { got = Drain(cap, cap.Buf); }
                         catch (Exception ex)
                         {
                             Log.Warn("Audio " + label + " lost: " + ex.Message);
@@ -335,38 +432,58 @@ namespace Hindreel
                             nextRetry = now + 1000;
                         }
                     }
+                    for (int i = apps.Count - 1; i >= 0; i--)
+                    {
+                        try { if (Drain(apps[i], apps[i].Buf)) { got = true; apps[i].LastData = now; } }
+                        catch (Exception ex)
+                        {
+                            Log.Warn("Audio " + label + ": app " + apps[i].Pid + " lost: " + ex.Message);
+                            apps[i].Dispose();
+                            apps.RemoveAt(i);
+                            planKey = "?";
+                            nextPlan = now + 500;
+                        }
+                    }
+                    int frames = cap != null ? cap.Buf.Count / 2 : 0;
+                    if (cap == null && apps.Count > 0)
+                    {
+                        int least = int.MaxValue;
+                        foreach (Capture c in apps) if (now - c.LastData < 150) least = Math.Min(least, c.Buf.Count / 2);
+                        frames = least == int.MaxValue ? 0 : least;
+                    }
                     long expected = clock.ElapsedTicks * Rate / Stopwatch.Frequency;
-                    int frames = pending.Count / 2;
                     long ahead = written + frames - expected;
                     if (ahead > Rate / 10)
                     {
                         int drop = (int)Math.Min(frames, ahead - Rate / 40);
-                        pending.RemoveRange(0, drop * 2);
+                        if (cap != null) DropFront(cap.Buf, drop);
+                        foreach (Capture c in apps) DropFront(c.Buf, drop);
                         frames -= drop;
                     }
                     else if (written + frames < expected - Rate / 25)
                     {
                         long missing = expected - Rate / 100 - (written + frames);
-                        if (!got || frames == 0)
-                        {
-                            for (long i = 0; i < missing * 2; i++) pending.Add(0f);
-                            frames = pending.Count / 2;
-                        }
+                        if (!got || frames == 0) frames += (int)Math.Min(missing, Rate);
                     }
+                    foreach (Capture c in apps) if (c.Buf.Count / 2 > frames + Rate / 5) DropFront(c.Buf, c.Buf.Count / 2 - frames - Rate / 40);
                     if (frames > 0)
                     {
-                        int bytes = frames * 8;
-                        if (outBuf.Length < bytes) outBuf = new byte[bytes];
+                        if (mix.Length < frames * 2) mix = new float[frames * 2];
+                        Array.Clear(mix, 0, frames * 2);
+                        if (cap != null) Take(cap.Buf, mix, frames);
+                        foreach (Capture c in apps) Take(c.Buf, mix, frames);
                         float peak = 0;
                         for (int i = 0; i < frames * 2; i++)
                         {
-                            float v = pending[i];
+                            float v = mix[i];
+                            if (v > 1) v = mix[i] = 1; else if (v < -1) v = mix[i] = -1;
                             float a = v < 0 ? -v : v;
                             if (a > peak) peak = a;
                         }
                         Level = Math.Max(peak, Level * 0.85f);
-                        Buffer.BlockCopy(pending.ToArray(), 0, outBuf, 0, bytes);
-                        pending.Clear();
+                        int bytes = frames * 8;
+                        if (outBuf.Length < bytes) outBuf = new byte[bytes];
+                        Buffer.BlockCopy(mix, 0, outBuf, 0, bytes);
                         pipe.Write(outBuf, 0, bytes);
                         written += frames;
                     }
@@ -379,10 +496,23 @@ namespace Hindreel
             finally
             {
                 if (cap != null) cap.Dispose();
+                foreach (Capture c in apps) c.Dispose();
                 if (en != null) Marshal.ReleaseComObject(en);
             }
         }
 
+        private static void DropFront(List<float> buf, int frames)
+        {
+            int n = Math.Min(buf.Count, Math.Max(0, frames) * 2);
+            if (n > 0) buf.RemoveRange(0, n);
+        }
+
+        private static void Take(List<float> buf, float[] mix, int frames)
+        {
+            int n = Math.Min(buf.Count, frames * 2);
+            for (int i = 0; i < n; i++) mix[i] += buf[i];
+            if (n > 0) buf.RemoveRange(0, n);
+        }
         private bool Drain(Capture c, List<float> pending)
         {
             bool any = false;

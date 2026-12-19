@@ -101,6 +101,573 @@ $sources = @(
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+
+namespace Hindreel
+{
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioSessionManager2
+    {
+        [PreserveSig] int GetAudioSessionControl(IntPtr guid, int flags, out IntPtr control);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr guid, int flags, out IntPtr volume);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator sessions);
+    }
+
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioSessionEnumerator
+    {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, [MarshalAs(UnmanagedType.IUnknown)] out object session);
+    }
+
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioSessionControl2
+    {
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName(out IntPtr name);
+        [PreserveSig] int SetDisplayName(IntPtr name, IntPtr context);
+        [PreserveSig] int GetIconPath(out IntPtr path);
+        [PreserveSig] int SetIconPath(IntPtr path, IntPtr context);
+        [PreserveSig] int GetGroupingParam(out Guid group);
+        [PreserveSig] int SetGroupingParam(IntPtr group, IntPtr context);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr client);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr client);
+        [PreserveSig] int GetSessionIdentifier(out IntPtr id);
+        [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
+        [PreserveSig] int GetProcessId(out uint pid);
+        [PreserveSig] int IsSystemSoundsSession();
+        [PreserveSig] int SetDuckingPreference(bool optOut);
+    }
+
+    [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IActivateAudioInterfaceAsyncOperation
+    {
+        [PreserveSig] int GetActivateResult(out int result, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+
+    [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IActivateAudioInterfaceCompletionHandler
+    {
+        [PreserveSig] int ActivateCompleted(IActivateAudioInterfaceAsyncOperation operation);
+    }
+
+    [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IAgileObject { }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public sealed class AudioActivation : IActivateAudioInterfaceCompletionHandler, IAgileObject
+    {
+        public readonly ManualResetEvent Done = new ManualResetEvent(false);
+        public int Result = unchecked((int)0x80004005);
+        public object Client;
+
+        public int ActivateCompleted(IActivateAudioInterfaceAsyncOperation operation)
+        {
+            try
+            {
+                int hr;
+                object o;
+                int r = operation.GetActivateResult(out hr, out o);
+                Result = r < 0 ? r : hr;
+                Client = o;
+            }
+            catch (Exception ex) { Result = Marshal.GetHRForException(ex); }
+            finally { Done.Set(); }
+            return 0;
+        }
+    }
+
+    internal sealed class AppSession
+    {
+        public int Pid;
+        public string Exe;
+        public string Name;
+        public bool Playing;
+    }
+
+    internal sealed class AppPlan
+    {
+        public int Exclude;
+        public readonly List<int> Include = new List<int>();
+
+        public string Key
+        {
+            get
+            {
+                if (Exclude != 0) return "X" + Exclude;
+                List<int> s = new List<int>(Include);
+                s.Sort();
+                StringBuilder b = new StringBuilder("I");
+                foreach (int p in s) b.Append(':').Append(p);
+                return b.ToString();
+            }
+        }
+    }
+
+    internal static class AppAudio
+    {
+        [DllImport("Mmdevapi.dll", ExactSpelling = true)]
+        private static extern int ActivateAudioInterfaceAsync([MarshalAs(UnmanagedType.LPWStr)] string path, ref Guid iid, IntPtr parameters, IActivateAudioInterfaceCompletionHandler handler, out IActivateAudioInterfaceAsyncOperation operation);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32 e);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32 e);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+
+        private static int build = -1;
+
+        public static bool Supported
+        {
+            get
+            {
+                if (build < 0)
+                {
+                    build = 0;
+                    try
+                    {
+                        using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                        {
+                            int b;
+                            if (k != null && int.TryParse(k.GetValue("CurrentBuildNumber") as string, out b)) build = b;
+                        }
+                    }
+                    catch { }
+                }
+                return build >= 20348;
+            }
+        }
+
+        public static string Key(string exe) { return (exe ?? "").Trim().ToLowerInvariant(); }
+
+        public static List<AppSession> Sessions()
+        {
+            List<AppSession> list = new List<AppSession>();
+            Thread t = new Thread(delegate() { try { list = SessionsHere(); } catch (Exception ex) { Log.Warn("App sounds: " + ex.Message); } });
+            t.SetApartmentState(ApartmentState.MTA);
+            t.IsBackground = true;
+            t.Start();
+            t.Join(5000);
+            return list;
+        }
+
+        public static List<AppSession> SessionsHere() { return SessionsHere(true); }
+
+        public static List<AppSession> SessionsHere(bool names)
+        {
+            Dictionary<int, AppSession> map = new Dictionary<int, AppSession>();
+            int self = Process.GetCurrentProcess().Id;
+            IMMDeviceEnumerator en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
+            try
+            {
+                IMMDeviceCollection col;
+                if (en.EnumAudioEndpoints(AudioDevices.Render, 1, out col) != 0) return new List<AppSession>();
+                int n;
+                col.GetCount(out n);
+                for (int i = 0; i < n; i++)
+                {
+                    IMMDevice d;
+                    if (col.Item(i, out d) != 0) continue;
+                    try { ReadSessions(d, map, self); }
+                    catch { }
+                    finally { Marshal.ReleaseComObject(d); }
+                }
+                Marshal.ReleaseComObject(col);
+            }
+            finally { Marshal.ReleaseComObject(en); }
+            List<AppSession> list = new List<AppSession>();
+            foreach (AppSession s in map.Values)
+            {
+                try
+                {
+                    using (Process p = Process.GetProcessById(s.Pid))
+                    {
+                        s.Exe = p.ProcessName + ".exe";
+                        string name = null;
+                        if (names) try { name = p.MainModule.FileVersionInfo.FileDescription; } catch { }
+                        s.Name = string.IsNullOrEmpty(name) || name.Trim().Length == 0 ? p.ProcessName : name.Trim();
+                    }
+                    list.Add(s);
+                }
+                catch { }
+            }
+            return list;
+        }
+
+        private static void ReadSessions(IMMDevice d, Dictionary<int, AppSession> map, int self)
+        {
+            Guid iid = typeof(IAudioSessionManager2).GUID;
+            object o;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) return;
+            IAudioSessionManager2 mgr = (IAudioSessionManager2)o;
+            IAudioSessionEnumerator sessions = null;
+            try
+            {
+                if (mgr.GetSessionEnumerator(out sessions) != 0 || sessions == null) return;
+                int count;
+                sessions.GetCount(out count);
+                for (int i = 0; i < count; i++)
+                {
+                    object so;
+                    if (sessions.GetSession(i, out so) != 0 || so == null) continue;
+                    try
+                    {
+                        IAudioSessionControl2 c = so as IAudioSessionControl2;
+                        if (c == null || c.IsSystemSoundsSession() == 0) continue;
+                        uint pid;
+                        if (c.GetProcessId(out pid) < 0 || pid == 0 || pid == self) continue;
+                        int state;
+                        c.GetState(out state);
+                        AppSession s;
+                        if (!map.TryGetValue((int)pid, out s)) { s = new AppSession(); s.Pid = (int)pid; map[s.Pid] = s; }
+                        if (state == 1) s.Playing = true;
+                    }
+                    finally { Marshal.ReleaseComObject(so); }
+                }
+            }
+            finally
+            {
+                if (sessions != null) Marshal.ReleaseComObject(sessions);
+                Marshal.ReleaseComObject(mgr);
+            }
+        }
+
+        private static Dictionary<int, int> Parents()
+        {
+            Dictionary<int, int> map = new Dictionary<int, int>();
+            IntPtr snap = CreateToolhelp32Snapshot(2, 0);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return map;
+            try
+            {
+                PROCESSENTRY32 e = new PROCESSENTRY32();
+                e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+                if (!Process32FirstW(snap, ref e)) return map;
+                do { map[(int)e.th32ProcessID] = (int)e.th32ParentProcessID; }
+                while (Process32NextW(snap, ref e));
+            }
+            finally { CloseHandle(snap); }
+            return map;
+        }
+
+        private static bool Descends(int pid, int ancestor, Dictionary<int, int> parents)
+        {
+            HashSet<int> seen = new HashSet<int>();
+            int cur = pid;
+            for (int i = 0; i < 64; i++)
+            {
+                int up;
+                if (!parents.TryGetValue(cur, out up) || up == 0 || !seen.Add(up)) return false;
+                if (up == ancestor) return true;
+                cur = up;
+            }
+            return false;
+        }
+
+        public static AppPlan Plan(string[] muted)
+        {
+            if (muted == null || muted.Length == 0 || !Supported) return null;
+            HashSet<string> off = new HashSet<string>();
+            foreach (string m in muted) off.Add(Key(m));
+            List<AppSession> sessions = SessionsHere(false);
+            List<int> excluded = new List<int>(), others = new List<int>();
+            foreach (AppSession s in sessions) (off.Contains(Key(s.Exe)) ? excluded : others).Add(s.Pid);
+            if (excluded.Count == 0) return null;
+            Dictionary<int, int> parents = Parents();
+            AppPlan plan = new AppPlan();
+            if (excluded.Count == 1)
+            {
+                bool safe = true;
+                foreach (int o in others) if (Descends(o, excluded[0], parents)) { safe = false; break; }
+                if (safe) { plan.Exclude = excluded[0]; return plan; }
+            }
+            List<int> keep = new List<int>();
+            foreach (int o in others)
+            {
+                bool covers = false;
+                foreach (int x in excluded) if (Descends(x, o, parents)) { covers = true; break; }
+                if (!covers) keep.Add(o);
+            }
+            foreach (int k in keep)
+            {
+                bool child = false;
+                foreach (int a in keep) if (a != k && Descends(k, a, parents)) { child = true; break; }
+                if (!child) plan.Include.Add(k);
+            }
+            return plan;
+        }
+
+        public static IAudioClient Open(int pid, bool exclude, out EventWaitHandle ev)
+        {
+            ev = null;
+            IntPtr blob = Marshal.AllocCoTaskMem(12);
+            IntPtr pv = Marshal.AllocCoTaskMem(24);
+            IntPtr fmt = Marshal.AllocCoTaskMem(18);
+            try
+            {
+                Marshal.WriteInt32(blob, 0, 1);
+                Marshal.WriteInt32(blob, 4, pid);
+                Marshal.WriteInt32(blob, 8, exclude ? 1 : 0);
+                for (int i = 0; i < 24; i += 4) Marshal.WriteInt32(pv, i, 0);
+                Marshal.WriteInt16(pv, 0, 65);
+                Marshal.WriteInt32(pv, 8, 12);
+                Marshal.WriteIntPtr(pv, 16, blob);
+                AudioActivation done = new AudioActivation();
+                Guid iid = typeof(IAudioClient).GUID;
+                IActivateAudioInterfaceAsyncOperation op;
+                int hr = ActivateAudioInterfaceAsync("VAD\\Process_Loopback", ref iid, pv, done, out op);
+                if (hr < 0) throw new InvalidOperationException("Activate failed (0x" + hr.ToString("X8") + ")");
+                if (!done.Done.WaitOne(5000)) throw new InvalidOperationException("Activate timed out");
+                if (op != null) Marshal.ReleaseComObject(op);
+                if (done.Result < 0 || done.Client == null) throw new InvalidOperationException("Activate failed (0x" + done.Result.ToString("X8") + ")");
+                IAudioClient client = (IAudioClient)done.Client;
+                Marshal.WriteInt16(fmt, 0, 3);
+                Marshal.WriteInt16(fmt, 2, 2);
+                Marshal.WriteInt32(fmt, 4, AudioSource.Rate);
+                Marshal.WriteInt32(fmt, 8, AudioSource.Rate * 8);
+                Marshal.WriteInt16(fmt, 12, 8);
+                Marshal.WriteInt16(fmt, 14, 32);
+                Marshal.WriteInt16(fmt, 16, 0);
+                int flags = 0x00020000 | 0x00040000 | 0x08000000 | unchecked((int)0x80000000);
+                hr = client.Initialize(0, flags, 2000000, 0, fmt, IntPtr.Zero);
+                if (hr < 0) { Marshal.ReleaseComObject(client); throw new InvalidOperationException("Initialize failed (0x" + hr.ToString("X8") + ")"); }
+                ev = new EventWaitHandle(false, EventResetMode.AutoReset);
+                hr = client.SetEventHandle(ev.SafeWaitHandle.DangerousGetHandle());
+                if (hr < 0) { ev.Dispose(); ev = null; Marshal.ReleaseComObject(client); throw new InvalidOperationException("SetEventHandle failed (0x" + hr.ToString("X8") + ")"); }
+                return client;
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(blob);
+                Marshal.FreeCoTaskMem(pv);
+                Marshal.FreeCoTaskMem(fmt);
+            }
+        }
+    }
+}
+'@,
+@'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace Hindreel
+{
+    internal sealed class AppSoundItem
+    {
+        public string Exe;
+        public string Name;
+        public bool Playing;
+        public bool On = true;
+    }
+
+    internal static class AppSounds
+    {
+        public static string Hint(Settings c)
+        {
+            if (!AppAudio.Supported) return L.T("appSoundsNeeds");
+            if (c.MutedApps.Count == 0) return L.T("appSoundsAll");
+            List<string> names = new List<string>();
+            foreach (MutedApp m in c.MutedApps) names.Add(m.Name);
+            return L.F("appSoundsMuted", string.Join(", ", names.ToArray()));
+        }
+
+        private static List<AppSoundItem> Items(Settings c)
+        {
+            Dictionary<string, AppSoundItem> map = new Dictionary<string, AppSoundItem>();
+            foreach (AppSession s in AppAudio.Sessions())
+            {
+                string k = AppAudio.Key(s.Exe);
+                AppSoundItem it;
+                if (!map.TryGetValue(k, out it))
+                {
+                    it = new AppSoundItem();
+                    it.Exe = s.Exe;
+                    it.Name = s.Name;
+                    map[k] = it;
+                }
+                if (s.Playing) it.Playing = true;
+            }
+            foreach (MutedApp m in c.MutedApps)
+            {
+                string k = AppAudio.Key(m.Exe);
+                AppSoundItem it;
+                if (!map.TryGetValue(k, out it))
+                {
+                    it = new AppSoundItem();
+                    it.Exe = m.Exe;
+                    it.Name = m.Name;
+                    map[k] = it;
+                }
+                it.On = false;
+            }
+            List<AppSoundItem> list = new List<AppSoundItem>(map.Values);
+            list.Sort(delegate(AppSoundItem a, AppSoundItem b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
+            return list;
+        }
+
+        public static void Show(IWin32Window owner, float sc, TrayApp app)
+        {
+            using (Form f = Build(sc, app, Items(app.Cfg))) f.ShowDialog(owner);
+        }
+
+        public static Form Build(float sc, TrayApp app, List<AppSoundItem> items)
+        {
+            Func<float, int> D = delegate(float v) { return (int)Math.Round(v * sc); };
+            Palette p = Theme.P;
+            Form f = new DialogShell();
+            {
+                f.Text = "Hindreel";
+                f.BackColor = p.Bg;
+                f.Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
+                int w = D(480), pad = D(26);
+                Label t = Ui.Text(L.T("appSounds"), Fonts.Head(19f * sc), p.Text, p.Bg);
+                t.Location = new Point(pad, D(24));
+                t.MaximumSize = new Size(w - 2 * pad, 0);
+                f.Controls.Add(t);
+                Label b = Ui.Text(L.T("appSoundsText"), Fonts.Body(14f * sc), p.Muted, p.Bg);
+                b.Location = new Point(pad, t.Top + t.PreferredHeight + D(10));
+                b.MaximumSize = new Size(w - 2 * pad, 0);
+                f.Controls.Add(b);
+                int y = b.Top + b.PreferredHeight + D(18);
+                Action apply = delegate
+                {
+                    app.Cfg.MutedApps.Clear();
+                    foreach (AppSoundItem it in items)
+                        if (!it.On)
+                        {
+                            MutedApp m = new MutedApp();
+                            m.Exe = it.Exe;
+                            m.Name = it.Name;
+                            app.Cfg.MutedApps.Add(m);
+                        }
+                    app.Cfg.Save();
+                    app.Rec.SetMuted(app.Cfg.MutedExes);
+                    Log.Info("Apps not recorded: " + (app.Cfg.MutedApps.Count == 0 ? "none" : string.Join(", ", app.Cfg.MutedExes)));
+                };
+                if (items.Count == 0)
+                {
+                    Card empty = new Card(sc);
+                    Label e = Ui.Text(L.T("appSoundsEmpty"), Fonts.Body(13.5f * sc), p.Muted, p.Surface);
+                    e.MaximumSize = new Size(w - 2 * pad - D(40), 0);
+                    e.Location = new Point(D(20), D(18));
+                    empty.Bounds = new Rectangle(pad, y, w - 2 * pad, e.PreferredHeight + D(36));
+                    empty.Controls.Add(e);
+                    f.Controls.Add(empty);
+                    y = empty.Bottom;
+                }
+                else
+                {
+                    int rowH = D(66), visible = Math.Min(items.Count, 6);
+                    bool scroll = items.Count > visible;
+                    Card card = new Card(sc);
+                    card.Bounds = new Rectangle(pad, y, w - 2 * pad, visible * rowH + D(10));
+                    f.Controls.Add(card);
+                    Pane host = new Pane();
+                    host.BackColor = p.Surface;
+                    host.Bounds = new Rectangle(D(5), D(5), card.Width - D(10), card.Height - D(10));
+                    host.AutoScroll = scroll;
+                    card.Controls.Add(host);
+                    int inner = scroll ? host.Width - SystemInformation.VerticalScrollBarWidth : host.Width;
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        AppSoundItem it = items[i];
+                        AppSoundRow row = new AppSoundRow(sc, it, i > 0);
+                        row.Bounds = new Rectangle(0, i * rowH, inner, rowH);
+                        Toggle tg = new Toggle(sc, it.On);
+                        tg.Location = new Point(inner - D(14) - tg.Width, (rowH - tg.Height) / 2);
+                        row.TextRight = tg.Left - D(12);
+                        tg.Changed += delegate { it.On = tg.Checked; row.Invalidate(); apply(); };
+                        row.Click += delegate { tg.Checked = !tg.Checked; it.On = tg.Checked; row.Invalidate(); apply(); };
+                        row.Controls.Add(tg);
+                        host.Controls.Add(row);
+                    }
+                    y = card.Bottom;
+                }
+                PillButton ok = new PillButton(sc, L.T("done"), true, delegate { f.DialogResult = DialogResult.OK; f.Close(); });
+                ok.Location = new Point(w - pad - ok.Width, y + D(20));
+                f.Controls.Add(ok);
+                f.ClientSize = new Size(w, ok.Bottom + D(24));
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.ActiveControl = ok;
+            }
+            return f;
+        }
+
+        public static List<AppSoundItem> Sample()
+        {
+            List<AppSoundItem> list = new List<AppSoundItem>();
+            string[] names = { "Discord", "Google Chrome", "Spotify", "Valorant" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                AppSoundItem it = new AppSoundItem();
+                it.Name = names[i];
+                it.Exe = names[i] + ".exe";
+                it.Playing = i != 1;
+                it.On = names[i] != "Spotify";
+                list.Add(it);
+            }
+            return list;
+        }
+    }
+
+    internal sealed class AppSoundRow : HoverRow
+    {
+        private readonly AppSoundItem item;
+        private readonly bool divider;
+        public int TextRight;
+
+        public AppSoundRow(float sc, AppSoundItem item, bool divider) : base(sc)
+        {
+            this.item = item;
+            this.divider = divider;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Palette p = Theme.P;
+            PaintBase(g);
+            if (divider && !Hot)
+                using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
+                    g.DrawLine(pen, D(14), 0, Width - D(14), 0);
+            int tx = D(16);
+            int tw = Math.Max(D(40), (TextRight > 0 ? TextRight : Width - D(12)) - tx);
+            TextRenderer.DrawText(g, item.Name, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(13), tw, D(22)), p.Text,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            string sub = L.T(item.On ? "recorded" : "notRecorded");
+            if (item.Playing)
+            {
+                string play = L.T("playingNow");
+                sub += ", " + char.ToLower(play[0]) + play.Substring(1);
+            }
+            TextRenderer.DrawText(g, sub, Fonts.Body(13f * Sc), new Rectangle(tx, D(36), tw, D(20)), p.Muted,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+        }
+    }
+}
+'@,
+@'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -268,6 +835,7 @@ namespace Hindreel
 
         public readonly string PipePath;
         public volatile float Level;
+        public volatile string[] Muted;
 
         public AudioSource(string label, int flow, string deviceId, float gain)
         {
@@ -297,6 +865,11 @@ namespace Hindreel
             public bool Float;
             public double Phase;
             public float LastL, LastR;
+            public readonly List<float> Buf = new List<float>();
+            public EventWaitHandle Ev;
+            public int Pid;
+            public bool Exclude;
+            public long LastData = -100000;
 
             public void Dispose()
             {
@@ -304,7 +877,8 @@ namespace Hindreel
                 if (Reader != null) Marshal.ReleaseComObject(Reader);
                 if (Client != null) Marshal.ReleaseComObject(Client);
                 if (Device != null) Marshal.ReleaseComObject(Device);
-                Reader = null; Client = null; Device = null;
+                if (Ev != null) Ev.Dispose();
+                Reader = null; Client = null; Device = null; Ev = null;
             }
         }
 
@@ -381,52 +955,142 @@ namespace Hindreel
             return id;
         }
 
+        private Capture OpenApp(int pid, bool exclude)
+        {
+            Capture c = new Capture();
+            try
+            {
+                c.Client = AppAudio.Open(pid, exclude, out c.Ev);
+                c.Channels = 2;
+                c.Bits = 32;
+                c.Float = true;
+                c.SourceRate = Rate;
+                c.Pid = pid;
+                c.Exclude = exclude;
+                Guid rid = typeof(IAudioCaptureClient).GUID;
+                object r;
+                Check(c.Client.GetService(ref rid, out r), "GetService");
+                c.Reader = (IAudioCaptureClient)r;
+                Check(c.Client.Start(), "Start");
+                return c;
+            }
+            catch
+            {
+                c.Dispose();
+                throw;
+            }
+        }
+
+        private void Reconcile(List<Capture> apps, AppPlan plan)
+        {
+            for (int i = apps.Count - 1; i >= 0; i--)
+            {
+                Capture c = apps[i];
+                bool keep = plan.Exclude != 0 ? c.Exclude && c.Pid == plan.Exclude : !c.Exclude && plan.Include.Contains(c.Pid);
+                if (!keep) { c.Dispose(); apps.RemoveAt(i); }
+            }
+            List<int> want = new List<int>();
+            if (plan.Exclude != 0) want.Add(plan.Exclude); else want.AddRange(plan.Include);
+            foreach (int pid in want)
+            {
+                bool have = false;
+                foreach (Capture c in apps) if (c.Pid == pid) { have = true; break; }
+                if (have) continue;
+                try { apps.Add(OpenApp(pid, plan.Exclude != 0)); }
+                catch (Exception ex) { Log.Warn("Audio " + label + ": app " + pid + ": " + ex.Message); }
+            }
+        }
+
+        private static string Describe(AppPlan plan)
+        {
+            if (plan == null) return "all apps";
+            if (plan.Exclude != 0) return "all apps except process " + plan.Exclude;
+            return plan.Include.Count == 0 ? "no app" : "only processes " + string.Join(", ", plan.Include.ConvertAll(delegate(int p) { return p.ToString(); }).ToArray());
+        }
+
         private void Run()
         {
             IMMDeviceEnumerator en = null;
             Capture cap = null;
+            List<Capture> apps = new List<Capture>();
             try
             {
                 IAsyncResult ar = pipe.BeginWaitForConnection(null, null);
                 while (!ar.AsyncWaitHandle.WaitOne(200)) if (stop) return;
                 pipe.EndWaitForConnection(ar);
                 en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
-                List<float> pending = new List<float>(Rate);
                 byte[] outBuf = new byte[Rate * 8];
+                float[] mix = new float[Rate * 2];
                 Stopwatch clock = Stopwatch.StartNew();
                 long written = 0;
-                long nextRetry = 0, nextDefaultCheck = 2000;
+                long nextRetry = 0, nextDefaultCheck = 2000, nextPlan = 0;
                 int failures = 0;
+                string planKey = "S";
                 while (!stop)
                 {
                     long now = clock.ElapsedMilliseconds;
-                    if (cap == null && now >= nextRetry)
+                    if (flow == AudioDevices.Render && now >= nextPlan)
                     {
-                        try { cap = Open(en); failures = 0; }
-                        catch (Exception ex)
+                        nextPlan = now + 2000;
+                        AppPlan plan = null;
+                        try { plan = AppAudio.Plan(Muted); }
+                        catch (Exception ex) { Log.Warn("Audio " + label + ": " + ex.Message); }
+                        string key = plan == null ? "S" : plan.Key;
+                        if (key != planKey)
                         {
-                            if (failures++ < 3) Log.Warn("Audio " + label + ": " + ex.Message);
-                            cap = null;
+                            planKey = key;
+                            if (plan == null)
+                            {
+                                foreach (Capture c in apps) c.Dispose();
+                                apps.Clear();
+                                nextRetry = 0;
+                            }
+                            else
+                            {
+                                if (cap != null) { cap.Dispose(); cap = null; }
+                                Reconcile(apps, plan);
+                                int wanted = plan.Exclude != 0 ? 1 : plan.Include.Count;
+                                if (apps.Count == 0 && wanted > 0)
+                                {
+                                    Log.Warn("Audio " + label + ": app capture failed, recording all apps");
+                                    planKey = "S";
+                                    nextPlan = now + 30000;
+                                    nextRetry = 0;
+                                }
+                            }
+                            Log.Info("Audio " + label + ": " + (planKey == "S" ? "all apps" : Describe(plan)));
                         }
-                        nextRetry = now + 2000;
                     }
-                    if (cap != null && deviceId == null && now >= nextDefaultCheck)
+                    if (planKey == "S")
                     {
-                        nextDefaultCheck = now + 2000;
-                        string def = DefaultId(en);
-                        if (def != null && def != cap.Id)
+                        if (cap == null && now >= nextRetry)
                         {
-                            Log.Info("Audio " + label + ": default device changed");
-                            cap.Dispose();
-                            cap = null;
-                            nextRetry = 0;
-                            continue;
+                            try { cap = Open(en); failures = 0; }
+                            catch (Exception ex)
+                            {
+                                if (failures++ < 3) Log.Warn("Audio " + label + ": " + ex.Message);
+                                cap = null;
+                            }
+                            nextRetry = now + 2000;
+                        }
+                        if (cap != null && deviceId == null && now >= nextDefaultCheck)
+                        {
+                            nextDefaultCheck = now + 2000;
+                            string def = DefaultId(en);
+                            if (def != null && def != cap.Id)
+                            {
+                                Log.Info("Audio " + label + ": default device changed");
+                                cap.Dispose();
+                                cap = null;
+                                nextRetry = 0;
+                                continue;
+                            }
                         }
                     }
                     bool got = false;
                     if (cap != null)
                     {
-                        try { got = Drain(cap, pending); }
+                        try { got = Drain(cap, cap.Buf); }
                         catch (Exception ex)
                         {
                             Log.Warn("Audio " + label + " lost: " + ex.Message);
@@ -435,38 +1099,58 @@ namespace Hindreel
                             nextRetry = now + 1000;
                         }
                     }
+                    for (int i = apps.Count - 1; i >= 0; i--)
+                    {
+                        try { if (Drain(apps[i], apps[i].Buf)) { got = true; apps[i].LastData = now; } }
+                        catch (Exception ex)
+                        {
+                            Log.Warn("Audio " + label + ": app " + apps[i].Pid + " lost: " + ex.Message);
+                            apps[i].Dispose();
+                            apps.RemoveAt(i);
+                            planKey = "?";
+                            nextPlan = now + 500;
+                        }
+                    }
+                    int frames = cap != null ? cap.Buf.Count / 2 : 0;
+                    if (cap == null && apps.Count > 0)
+                    {
+                        int least = int.MaxValue;
+                        foreach (Capture c in apps) if (now - c.LastData < 150) least = Math.Min(least, c.Buf.Count / 2);
+                        frames = least == int.MaxValue ? 0 : least;
+                    }
                     long expected = clock.ElapsedTicks * Rate / Stopwatch.Frequency;
-                    int frames = pending.Count / 2;
                     long ahead = written + frames - expected;
                     if (ahead > Rate / 10)
                     {
                         int drop = (int)Math.Min(frames, ahead - Rate / 40);
-                        pending.RemoveRange(0, drop * 2);
+                        if (cap != null) DropFront(cap.Buf, drop);
+                        foreach (Capture c in apps) DropFront(c.Buf, drop);
                         frames -= drop;
                     }
                     else if (written + frames < expected - Rate / 25)
                     {
                         long missing = expected - Rate / 100 - (written + frames);
-                        if (!got || frames == 0)
-                        {
-                            for (long i = 0; i < missing * 2; i++) pending.Add(0f);
-                            frames = pending.Count / 2;
-                        }
+                        if (!got || frames == 0) frames += (int)Math.Min(missing, Rate);
                     }
+                    foreach (Capture c in apps) if (c.Buf.Count / 2 > frames + Rate / 5) DropFront(c.Buf, c.Buf.Count / 2 - frames - Rate / 40);
                     if (frames > 0)
                     {
-                        int bytes = frames * 8;
-                        if (outBuf.Length < bytes) outBuf = new byte[bytes];
+                        if (mix.Length < frames * 2) mix = new float[frames * 2];
+                        Array.Clear(mix, 0, frames * 2);
+                        if (cap != null) Take(cap.Buf, mix, frames);
+                        foreach (Capture c in apps) Take(c.Buf, mix, frames);
                         float peak = 0;
                         for (int i = 0; i < frames * 2; i++)
                         {
-                            float v = pending[i];
+                            float v = mix[i];
+                            if (v > 1) v = mix[i] = 1; else if (v < -1) v = mix[i] = -1;
                             float a = v < 0 ? -v : v;
                             if (a > peak) peak = a;
                         }
                         Level = Math.Max(peak, Level * 0.85f);
-                        Buffer.BlockCopy(pending.ToArray(), 0, outBuf, 0, bytes);
-                        pending.Clear();
+                        int bytes = frames * 8;
+                        if (outBuf.Length < bytes) outBuf = new byte[bytes];
+                        Buffer.BlockCopy(mix, 0, outBuf, 0, bytes);
                         pipe.Write(outBuf, 0, bytes);
                         written += frames;
                     }
@@ -479,10 +1163,23 @@ namespace Hindreel
             finally
             {
                 if (cap != null) cap.Dispose();
+                foreach (Capture c in apps) c.Dispose();
                 if (en != null) Marshal.ReleaseComObject(en);
             }
         }
 
+        private static void DropFront(List<float> buf, int frames)
+        {
+            int n = Math.Min(buf.Count, Math.Max(0, frames) * 2);
+            if (n > 0) buf.RemoveRange(0, n);
+        }
+
+        private static void Take(List<float> buf, float[] mix, int frames)
+        {
+            int n = Math.Min(buf.Count, frames * 2);
+            for (int i = 0; i < n; i++) mix[i] += buf[i];
+            if (n > 0) buf.RemoveRange(0, n);
+        }
         private bool Drain(Capture c, List<float> pending)
         {
             bool any = false;
@@ -709,8 +1406,18 @@ namespace Hindreel
             bool now = IsHandleCreated && ClientRectangle.Contains(PointToClient(Cursor.Position));
             if (now == hot) return;
             hot = now;
-            BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
+            foreach (Control c in Controls) c.BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
             Invalidate(true);
+        }
+
+        protected void PaintBase(Graphics g)
+        {
+            g.Clear(Theme.P.Surface);
+            Icons.Smooth(g);
+            if (!hot) return;
+            using (GraphicsPath path = Icons.Rounded(new RectangleF(0, 0, Width - 1, Height - 1), 10 * Sc))
+            using (SolidBrush br = new SolidBrush(Theme.P.Surface2))
+                g.FillPath(br, path);
         }
     }
 
@@ -1013,6 +1720,7 @@ namespace Hindreel
 '@,
 @'
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -1124,6 +1832,8 @@ namespace Hindreel
                     using (Bitmap b = Osd.Render(L.F("osdSaved", "30 s"), true, 1.5f)) b.Save(pre + "osd.png", ImageFormat.Png);
                     using (Bitmap b = Osd.Render(L.T("osdFailed"), false, 1.5f)) b.Save(pre + "osd-failed.png", ImageFormat.Png);
                     using (WelcomeForm w = new WelcomeForm(app.Cfg)) Snap(w, pre + "welcome.png");
+                    using (Form d = AppSounds.Build(1f, app, AppSounds.Sample())) Snap(d, pre + "appsounds.png");
+                    using (Form d = AppSounds.Build(1f, app, new List<AppSoundItem>())) Snap(d, pre + "appsounds-empty.png");
                     using (Form d = Dialogs.Build(null, L.T("uninstallTitle"), L.F("uninstallAsk", app.Cfg.ClipFolder), L.T("uninstall"), L.T("cancel"), true)) Snap(d, pre + "dialog.png");
                 }
             }
@@ -2766,6 +3476,17 @@ namespace Hindreel
             { "micVolume", new[] { "Microphone volume", "Volume du microphone" } },
             { "separate", new[] { "Separate tracks", "Pistes séparées" } },
             { "separateHint", new[] { "PC sound and voice on their own tracks, for editing", "Son du PC et voix sur leur propre piste, pour le montage" } },
+            { "appSounds", new[] { "App sounds", "Sons des applis" } },
+            { "appSoundsAll", new[] { "Every app is recorded", "Toutes les applis sont enregistrées" } },
+            { "appSoundsMuted", new[] { "Not recorded: {0}", "Pas enregistrées : {0}" } },
+            { "appSoundsNeeds", new[] { "Needs Windows 11", "Nécessite Windows 11" } },
+            { "appSoundsText", new[] { "Turn off the apps you don't want in your clips, like music. Hindreel remembers them for the next time they open.", "Désactivez les applis que vous ne voulez pas dans vos clips, comme la musique. Hindreel s'en souvient la prochaine fois qu'elles s'ouvrent." } },
+            { "appSoundsEmpty", new[] { "No app has made a sound yet. Open the app and play something, then come back here.", "Aucune appli n'a encore fait de son. Ouvrez l'appli et lancez un son, puis revenez ici." } },
+            { "playingNow", new[] { "Playing sound now", "Joue du son en ce moment" } },
+            { "recorded", new[] { "Recorded", "Enregistrée" } },
+            { "notRecorded", new[] { "Not recorded", "Pas enregistrée" } },
+            { "choose", new[] { "Choose", "Choisir" } },
+            { "done", new[] { "Done", "Terminé" } },
             { "folder", new[] { "Folder", "Dossier" } },
             { "change", new[] { "Change", "Changer" } },
             { "pickFolder", new[] { "Where should clips be saved?", "Où enregistrer les clips ?" } },
@@ -3621,17 +4342,20 @@ namespace Hindreel
             Settings c = app.Cfg;
             if (renderDevices == null) renderDevices = AudioDevices.List(AudioDevices.Render);
             if (captureDevices == null) captureDevices = AudioDevices.List(AudioDevices.Capture);
-            int[] hs = { D(70), D(64), D(64), D(70), D(64), D(64), D(76) };
+            int[] hs = { D(66), D(60), D(60), D(70), D(66), D(60), D(60), D(72) };
             Card card = Rows(top, hs);
             Row(card, 0, hs[0], L.T("systemAudio"), L.T("systemAudioHint"), Tog(c.SystemAudio, delegate(bool v) { c.SystemAudio = v; CaptureCard(); Rebuild(); }), Color.Empty);
             Row(card, Offset(hs, 1), hs[1], L.T("device"), null, DeviceChoice(renderDevices, c.SystemDevice, c.SystemAudio, delegate(string id) { c.SystemDevice = id; CaptureCard(); }), Color.Empty);
             Row(card, Offset(hs, 2), hs[2], L.T("systemVolume"), null, Volume(c.SystemGain, 200, c.SystemAudio, delegate(int v) { c.SystemGain = v; }), Color.Empty);
-            Row(card, Offset(hs, 3), hs[3], L.T("mic"), L.T("micHint"), Tog(c.Mic, delegate(bool v) { c.Mic = v; CaptureCard(); Rebuild(); }), Color.Empty);
-            Row(card, Offset(hs, 4), hs[4], L.T("device"), null, DeviceChoice(captureDevices, c.MicDevice, c.Mic, delegate(string id) { c.MicDevice = id; CaptureCard(); }), Color.Empty);
-            Row(card, Offset(hs, 5), hs[5], L.T("micVolume"), null, Volume(c.MicGain, 300, c.Mic, delegate(int v) { c.MicGain = v; }), Color.Empty);
+            PillButton apps = new PillButton(sc, L.T("choose"), false, delegate { AppSounds.Show(this, sc, app); Rebuild(); }, 34);
+            apps.Enabled = c.SystemAudio && AppAudio.Supported;
+            Row(card, Offset(hs, 3), hs[3], L.T("appSounds"), AppSounds.Hint(c), apps, Color.Empty);
+            Row(card, Offset(hs, 4), hs[4], L.T("mic"), L.T("micHint"), Tog(c.Mic, delegate(bool v) { c.Mic = v; CaptureCard(); Rebuild(); }), Color.Empty);
+            Row(card, Offset(hs, 5), hs[5], L.T("device"), null, DeviceChoice(captureDevices, c.MicDevice, c.Mic, delegate(string id) { c.MicDevice = id; CaptureCard(); }), Color.Empty);
+            Row(card, Offset(hs, 6), hs[6], L.T("micVolume"), null, Volume(c.MicGain, 300, c.Mic, delegate(int v) { c.MicGain = v; }), Color.Empty);
             Toggle sep = Tog(c.SeparateTracks, delegate(bool v) { c.SeparateTracks = v; CaptureCard(); });
             sep.Enabled = c.Mic && c.SystemAudio;
-            Row(card, Offset(hs, 6), hs[6], L.T("separate"), L.T("separateHint"), sep, Color.Empty);
+            Row(card, Offset(hs, 7), hs[7], L.T("separate"), L.T("separateHint"), sep, Color.Empty);
         }
 
         private Slider Volume(int value, int max, bool enabled, Action<int> set)
@@ -3835,9 +4559,8 @@ namespace Hindreel
         {
             Graphics g = e.Graphics;
             Palette p = Theme.P;
-            g.Clear(BackColor);
-            Icons.Smooth(g);
-            if (divider)
+            PaintBase(g);
+            if (divider && !Hot)
                 using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
             RectangleF box = new RectangleF(D(14), (Height - D(54)) / 2f, D(96), D(54));
@@ -3889,9 +4612,8 @@ namespace Hindreel
         {
             Graphics g = e.Graphics;
             Palette p = Theme.P;
-            g.Clear(BackColor);
-            Icons.Smooth(g);
-            if (divider)
+            PaintBase(g);
+            if (divider && !Hot)
                 using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
             string badge = L.Duration(s.Seconds);
@@ -4323,7 +5045,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Hindreel")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace Hindreel
 {
@@ -4704,6 +5426,12 @@ namespace Hindreel
             if (m != null) m.Gain = mic / 100f;
         }
 
+        public void SetMuted(string[] exes)
+        {
+            AudioSource s = sysAudio;
+            if (s != null) s.Muted = exes;
+        }
+
         public float SystemLevel { get { AudioSource a = sysAudio; return a == null ? 0 : a.Level; } }
         public float MicLevel { get { AudioSource a = micAudio; return a == null ? 0 : a.Level; } }
 
@@ -4945,6 +5673,7 @@ namespace Hindreel
             if (cfg.SystemAudio)
             {
                 sysAudio = new AudioSource("system", AudioDevices.Render, cfg.SystemDevice, cfg.SystemGain / 100f);
+                sysAudio.Muted = cfg.MutedExes;
                 a.Append("-f f32le -ar 48000 -ac 2 -i \"").Append(sysAudio.PipePath).Append("\" ");
                 inputs++;
             }
@@ -5446,6 +6175,7 @@ namespace Hindreel
         public int MicGain = 100;
         public int SystemGain = 100;
         public bool SeparateTracks;
+        public List<MutedApp> MutedApps = new List<MutedApp>();
         public string Folder = "";
         public string Format = "mp4";
         public bool NameAfterApp = true;
@@ -5462,6 +6192,16 @@ namespace Hindreel
         public static string DefaultFolder
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Hindreel"); }
+        }
+
+        public string[] MutedExes
+        {
+            get
+            {
+                string[] a = new string[MutedApps.Count];
+                for (int i = 0; i < a.Length; i++) a[i] = MutedApps[i].Exe;
+                return a;
+            }
         }
 
         public string ClipFolder { get { return string.IsNullOrEmpty(Folder) ? DefaultFolder : Folder; } }
@@ -5523,6 +6263,17 @@ namespace Hindreel
                         s.MicGain = Math.Max(0, Math.Min(300, o.Int("micGain", 100)));
                         s.SystemGain = Math.Max(0, Math.Min(200, o.Int("systemGain", 100)));
                         s.SeparateTracks = o.Bool("separateTracks", s.SeparateTracks);
+                        List<object> muted = o.ContainsKey("mutedApps") ? o["mutedApps"] as List<object> : null;
+                        if (muted != null)
+                            foreach (object item in muted)
+                            {
+                                JObj j = item as JObj;
+                                if (j == null || string.IsNullOrEmpty(j.Str("exe"))) continue;
+                                MutedApp m = new MutedApp();
+                                m.Exe = j.Str("exe");
+                                m.Name = j.Str("name") ?? m.Exe;
+                                s.MutedApps.Add(m);
+                            }
                         s.Folder = o.Str("folder") ?? "";
                         s.Format = Pick(o.Str("format"), s.Format, "mp4", "mkv");
                         s.NameAfterApp = o.Bool("nameAfterApp", s.NameAfterApp);
@@ -5558,6 +6309,9 @@ namespace Hindreel
                 foreach (Shortcut sc in Shortcuts)
                     list.Add(new JObj().Put("seconds", sc.Seconds).Put("keys", sc.Keys.Serialize()).Put("on", sc.On));
                 o["shortcuts"] = list;
+                List<object> muted = new List<object>();
+                foreach (MutedApp m in MutedApps) muted.Add(new JObj().Put("exe", m.Exe).Put("name", m.Name));
+                o["mutedApps"] = muted;
                 o.Put("screen", Screen).Put("fps", Fps).Put("quality", Quality).Put("resolution", Resolution).Put("encoder", Encoder).Put("cursor", Cursor);
                 o.Put("systemAudio", SystemAudio).Put("systemDevice", SystemDevice).Put("mic", Mic).Put("micDevice", MicDevice).Put("micGain", MicGain).Put("systemGain", SystemGain).Put("separateTracks", SeparateTracks);
                 o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("message", Message);
@@ -5569,6 +6323,12 @@ namespace Hindreel
             }
             catch (Exception ex) { Log.Error("Could not save settings: " + ex.Message); }
         }
+    }
+
+    internal sealed class MutedApp
+    {
+        public string Exe;
+        public string Name;
     }
 
     internal static class Log

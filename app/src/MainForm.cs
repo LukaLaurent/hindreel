@@ -742,17 +742,20 @@ namespace Hindreel
             Settings c = app.Cfg;
             if (renderDevices == null) renderDevices = AudioDevices.List(AudioDevices.Render);
             if (captureDevices == null) captureDevices = AudioDevices.List(AudioDevices.Capture);
-            int[] hs = { D(70), D(64), D(64), D(70), D(64), D(64), D(76) };
+            int[] hs = { D(66), D(60), D(60), D(70), D(66), D(60), D(60), D(72) };
             Card card = Rows(top, hs);
             Row(card, 0, hs[0], L.T("systemAudio"), L.T("systemAudioHint"), Tog(c.SystemAudio, delegate(bool v) { c.SystemAudio = v; CaptureCard(); Rebuild(); }), Color.Empty);
             Row(card, Offset(hs, 1), hs[1], L.T("device"), null, DeviceChoice(renderDevices, c.SystemDevice, c.SystemAudio, delegate(string id) { c.SystemDevice = id; CaptureCard(); }), Color.Empty);
             Row(card, Offset(hs, 2), hs[2], L.T("systemVolume"), null, Volume(c.SystemGain, 200, c.SystemAudio, delegate(int v) { c.SystemGain = v; }), Color.Empty);
-            Row(card, Offset(hs, 3), hs[3], L.T("mic"), L.T("micHint"), Tog(c.Mic, delegate(bool v) { c.Mic = v; CaptureCard(); Rebuild(); }), Color.Empty);
-            Row(card, Offset(hs, 4), hs[4], L.T("device"), null, DeviceChoice(captureDevices, c.MicDevice, c.Mic, delegate(string id) { c.MicDevice = id; CaptureCard(); }), Color.Empty);
-            Row(card, Offset(hs, 5), hs[5], L.T("micVolume"), null, Volume(c.MicGain, 300, c.Mic, delegate(int v) { c.MicGain = v; }), Color.Empty);
+            PillButton apps = new PillButton(sc, L.T("choose"), false, delegate { AppSounds.Show(this, sc, app); Rebuild(); }, 34);
+            apps.Enabled = c.SystemAudio && AppAudio.Supported;
+            Row(card, Offset(hs, 3), hs[3], L.T("appSounds"), AppSounds.Hint(c), apps, Color.Empty);
+            Row(card, Offset(hs, 4), hs[4], L.T("mic"), L.T("micHint"), Tog(c.Mic, delegate(bool v) { c.Mic = v; CaptureCard(); Rebuild(); }), Color.Empty);
+            Row(card, Offset(hs, 5), hs[5], L.T("device"), null, DeviceChoice(captureDevices, c.MicDevice, c.Mic, delegate(string id) { c.MicDevice = id; CaptureCard(); }), Color.Empty);
+            Row(card, Offset(hs, 6), hs[6], L.T("micVolume"), null, Volume(c.MicGain, 300, c.Mic, delegate(int v) { c.MicGain = v; }), Color.Empty);
             Toggle sep = Tog(c.SeparateTracks, delegate(bool v) { c.SeparateTracks = v; CaptureCard(); });
             sep.Enabled = c.Mic && c.SystemAudio;
-            Row(card, Offset(hs, 6), hs[6], L.T("separate"), L.T("separateHint"), sep, Color.Empty);
+            Row(card, Offset(hs, 7), hs[7], L.T("separate"), L.T("separateHint"), sep, Color.Empty);
         }
 
         private Slider Volume(int value, int max, bool enabled, Action<int> set)
@@ -956,9 +959,8 @@ namespace Hindreel
         {
             Graphics g = e.Graphics;
             Palette p = Theme.P;
-            g.Clear(BackColor);
-            Icons.Smooth(g);
-            if (divider)
+            PaintBase(g);
+            if (divider && !Hot)
                 using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
             RectangleF box = new RectangleF(D(14), (Height - D(54)) / 2f, D(96), D(54));
@@ -1010,9 +1012,8 @@ namespace Hindreel
         {
             Graphics g = e.Graphics;
             Palette p = Theme.P;
-            g.Clear(BackColor);
-            Icons.Smooth(g);
-            if (divider)
+            PaintBase(g);
+            if (divider && !Hot)
                 using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
             string badge = L.Duration(s.Seconds);

@@ -60,13 +60,14 @@ Free, no account, no ads. Your clips never leave your PC.
 
 **What's new in this version**
 
-First release on the Microsoft Store.
+Choose which apps are recorded: leave your music or chat out of your clips. Sharper taskbar icon and smoother list hover.
 
 **Product features**
 
 - Save the last seconds of your screen with one shortcut
 - Several shortcuts, each with its own clip length
 - PC sound and microphone, each with its own volume, mixed or on separate tracks
+- Leave chosen apps out of your clips, like your music (Windows 11)
 - Hardware encoding on NVIDIA, AMD and Intel graphics, with a CPU fallback
 - Choose the screen, resolution, frame rate and quality
 - Clips list with previews, play, show in folder and delete
@@ -99,13 +100,14 @@ Gratuit, sans compte, sans publicité. Vos clips ne quittent jamais votre PC.
 
 **Nouveautés de cette version**
 
-Première version sur le Microsoft Store.
+Choisissez les applis enregistrées : laissez votre musique ou vos appels hors de vos clips. Icône de barre des tâches plus nette et survol de liste plus doux.
 
 **Fonctionnalités**
 
 - Enregistrez les dernières secondes de votre écran avec un raccourci
 - Plusieurs raccourcis, chacun avec sa durée de clip
 - Son du PC et micro, chacun avec son volume, mélangés ou sur des pistes séparées
+- Laissez certaines applis hors de vos clips, comme votre musique (Windows 11)
 - Encodage matériel sur cartes NVIDIA, AMD et Intel, avec repli sur le processeur
 - Choix de l'écran, de la résolution, des images par seconde et de la qualité
 - Liste des clips avec aperçus, lecture, ouverture du dossier et suppression

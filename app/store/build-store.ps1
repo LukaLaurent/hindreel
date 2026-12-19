@@ -65,6 +65,11 @@ $manifest = $manifest.Replace('{Name}', $id.name).Replace('{Publisher}', [Securi
 
 $msix = Join-Path $out "Hindreel-$version.msix"
 if (Test-Path $msix) { Remove-Item $msix }
+$makepri = Get-ChildItem $sdk -Recurse -Filter makepri.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+$priConfig = Join-Path $out 'priconfig.xml'
+& $makepri.FullName createconfig /cf $priConfig /dq en-US_fr-FR /pv 10.0.0 /o | Out-Null
+& $makepri.FullName new /pr $stage /cf $priConfig /mn (Join-Path $stage 'AppxManifest.xml') /of (Join-Path $stage 'resources.pri') /o | Out-Null
+if (-not (Test-Path (Join-Path $stage 'resources.pri'))) { throw 'makepri failed' }
 & $makeappx.FullName pack /o /h SHA256 /d $stage /p $msix | Select-Object -Last 1
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
 

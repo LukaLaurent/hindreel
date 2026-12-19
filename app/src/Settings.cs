@@ -46,6 +46,7 @@ namespace Hindreel
         public int MicGain = 100;
         public int SystemGain = 100;
         public bool SeparateTracks;
+        public List<MutedApp> MutedApps = new List<MutedApp>();
         public string Folder = "";
         public string Format = "mp4";
         public bool NameAfterApp = true;
@@ -62,6 +63,16 @@ namespace Hindreel
         public static string DefaultFolder
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Hindreel"); }
+        }
+
+        public string[] MutedExes
+        {
+            get
+            {
+                string[] a = new string[MutedApps.Count];
+                for (int i = 0; i < a.Length; i++) a[i] = MutedApps[i].Exe;
+                return a;
+            }
         }
 
         public string ClipFolder { get { return string.IsNullOrEmpty(Folder) ? DefaultFolder : Folder; } }
@@ -123,6 +134,17 @@ namespace Hindreel
                         s.MicGain = Math.Max(0, Math.Min(300, o.Int("micGain", 100)));
                         s.SystemGain = Math.Max(0, Math.Min(200, o.Int("systemGain", 100)));
                         s.SeparateTracks = o.Bool("separateTracks", s.SeparateTracks);
+                        List<object> muted = o.ContainsKey("mutedApps") ? o["mutedApps"] as List<object> : null;
+                        if (muted != null)
+                            foreach (object item in muted)
+                            {
+                                JObj j = item as JObj;
+                                if (j == null || string.IsNullOrEmpty(j.Str("exe"))) continue;
+                                MutedApp m = new MutedApp();
+                                m.Exe = j.Str("exe");
+                                m.Name = j.Str("name") ?? m.Exe;
+                                s.MutedApps.Add(m);
+                            }
                         s.Folder = o.Str("folder") ?? "";
                         s.Format = Pick(o.Str("format"), s.Format, "mp4", "mkv");
                         s.NameAfterApp = o.Bool("nameAfterApp", s.NameAfterApp);
@@ -158,6 +180,9 @@ namespace Hindreel
                 foreach (Shortcut sc in Shortcuts)
                     list.Add(new JObj().Put("seconds", sc.Seconds).Put("keys", sc.Keys.Serialize()).Put("on", sc.On));
                 o["shortcuts"] = list;
+                List<object> muted = new List<object>();
+                foreach (MutedApp m in MutedApps) muted.Add(new JObj().Put("exe", m.Exe).Put("name", m.Name));
+                o["mutedApps"] = muted;
                 o.Put("screen", Screen).Put("fps", Fps).Put("quality", Quality).Put("resolution", Resolution).Put("encoder", Encoder).Put("cursor", Cursor);
                 o.Put("systemAudio", SystemAudio).Put("systemDevice", SystemDevice).Put("mic", Mic).Put("micDevice", MicDevice).Put("micGain", MicGain).Put("systemGain", SystemGain).Put("separateTracks", SeparateTracks);
                 o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("message", Message);
@@ -169,6 +194,12 @@ namespace Hindreel
             }
             catch (Exception ex) { Log.Error("Could not save settings: " + ex.Message); }
         }
+    }
+
+    internal sealed class MutedApp
+    {
+        public string Exe;
+        public string Name;
     }
 
     internal static class Log

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -110,6 +111,8 @@ namespace Hindreel
                     using (Bitmap b = Osd.Render(L.F("osdSaved", "30 s"), true, 1.5f)) b.Save(pre + "osd.png", ImageFormat.Png);
                     using (Bitmap b = Osd.Render(L.T("osdFailed"), false, 1.5f)) b.Save(pre + "osd-failed.png", ImageFormat.Png);
                     using (WelcomeForm w = new WelcomeForm(app.Cfg)) Snap(w, pre + "welcome.png");
+                    using (Form d = AppSounds.Build(1f, app, AppSounds.Sample())) Snap(d, pre + "appsounds.png");
+                    using (Form d = AppSounds.Build(1f, app, new List<AppSoundItem>())) Snap(d, pre + "appsounds-empty.png");
                     using (Form d = Dialogs.Build(null, L.T("uninstallTitle"), L.F("uninstallAsk", app.Cfg.ClipFolder), L.T("uninstall"), L.T("cancel"), true)) Snap(d, pre + "dialog.png");
                 }
             }

@@ -101,6 +101,12 @@ namespace Hindreel
             if (m != null) m.Gain = mic / 100f;
         }
 
+        public void SetMuted(string[] exes)
+        {
+            AudioSource s = sysAudio;
+            if (s != null) s.Muted = exes;
+        }
+
         public float SystemLevel { get { AudioSource a = sysAudio; return a == null ? 0 : a.Level; } }
         public float MicLevel { get { AudioSource a = micAudio; return a == null ? 0 : a.Level; } }
 
@@ -342,6 +348,7 @@ namespace Hindreel
             if (cfg.SystemAudio)
             {
                 sysAudio = new AudioSource("system", AudioDevices.Render, cfg.SystemDevice, cfg.SystemGain / 100f);
+                sysAudio.Muted = cfg.MutedExes;
                 a.Append("-f f32le -ar 48000 -ac 2 -i \"").Append(sysAudio.PipePath).Append("\" ");
                 inputs++;
             }
