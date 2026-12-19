@@ -5,9 +5,9 @@ using System.Drawing.Imaging;
 
 namespace Hindreel
 {
-    internal enum Mark { Off, Ready, Saving, Problem }
+    internal enum Mark { Off, Ready, Saving, Problem, Recording, RecPaused }
 
-    internal enum Glyphs { Play, Pause, Folder, Trash, Plus, Chevron, Mic, Speaker, Check, Edit, Keyboard, Film, Clock }
+    internal enum Glyphs { Play, Pause, Folder, Trash, Plus, Chevron, Mic, Speaker, Muted, Check, Edit, Keyboard, Film, Clock }
 
     internal static class Icons
     {
@@ -73,7 +73,9 @@ namespace Hindreel
                 new PointF(ex + ah * 0.45f, ey + ah * 0.6f)
             };
             using (SolidBrush br = new SolidBrush(arc)) g.FillPolygon(br, head);
-            float d = s * (mark == Mark.Saving ? 0.26f : 0.2f);
+            bool recMark = mark == Mark.Recording || mark == Mark.RecPaused;
+            float d = s * (mark == Mark.Saving ? 0.26f : recMark ? 0.3f : 0.2f);
+            if (recMark) dot = mark == Mark.Recording ? Color.FromArgb(0xE5, 0x48, 0x48) : Theme.Grey;
             using (SolidBrush br = new SolidBrush(mark == Mark.Saving ? Theme.Orange : dot))
                 g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
         }
@@ -182,6 +184,19 @@ namespace Hindreel
                         }
                         g.DrawArc(pen, x + s * 0.48f, y + s * 0.32f, s * 0.2f, s * 0.36f, -60, 120);
                         g.DrawArc(pen, x + s * 0.5f, y + s * 0.2f, s * 0.36f, s * 0.6f, -60, 120);
+                        break;
+                    case Glyphs.Muted:
+                        using (GraphicsPath p = new GraphicsPath())
+                        {
+                            p.AddPolygon(new[]
+                            {
+                                new PointF(x + s * 0.1f, y + s * 0.38f), new PointF(x + s * 0.26f, y + s * 0.38f), new PointF(x + s * 0.46f, y + s * 0.2f),
+                                new PointF(x + s * 0.46f, y + s * 0.8f), new PointF(x + s * 0.26f, y + s * 0.62f), new PointF(x + s * 0.1f, y + s * 0.62f)
+                            });
+                            g.DrawPath(pen, p);
+                        }
+                        g.DrawLine(pen, x + s * 0.62f, y + s * 0.38f, x + s * 0.86f, y + s * 0.62f);
+                        g.DrawLine(pen, x + s * 0.86f, y + s * 0.38f, x + s * 0.62f, y + s * 0.62f);
                         break;
                     case Glyphs.Edit:
                         using (GraphicsPath p = new GraphicsPath())

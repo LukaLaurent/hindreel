@@ -32,7 +32,8 @@ namespace Hindreel
         private Osd osd;
         private bool exiting;
         private int pendingRefresh, saving;
-        private System.Windows.Forms.Timer restartTimer, memTimer;
+        private System.Windows.Forms.Timer restartTimer, memTimer, recTimer;
+        private bool recWarned;
         private CancellationTokenSource download;
 
         public bool DownloadBusy { get; private set; }
@@ -74,6 +75,9 @@ namespace Hindreel
             memTimer.Interval = 60000;
             memTimer.Tick += delegate { TrimMemory(); };
             memTimer.Start();
+            recTimer = new System.Windows.Forms.Timer();
+            recTimer.Interval = 1000;
+            recTimer.Tick += delegate { RecTick(); };
 
             if (Program.Packaged) { bool on = Startup.IsSet(); if (on != Cfg.StartWithWindows) { Cfg.StartWithWindows = on; Cfg.Save(); } }
             else if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
@@ -82,7 +86,7 @@ namespace Hindreel
             SystemEvents.PowerModeChanged += OnPower;
             Log.Info("Started, version " + Program.Version);
             Install.RefreshShortcuts();
-            ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+            ThreadPool.QueueUserWorkItem(delegate { StartEngine(); RecoverRecordings(); });
             if (showWindow) Post(OpenWindow);
             else Program.CloseSplash();
         }
@@ -137,6 +141,7 @@ namespace Hindreel
             get
             {
                 if (Saving) return Mark.Saving;
+                if (Recording) return RecPaused ? Mark.RecPaused : Mark.Recording;
                 RecState s = State;
                 if (s == RecState.Running) return Mark.Ready;
                 if (s == RecState.Failed || s == RecState.NoFfmpeg) return Mark.Problem;
@@ -162,6 +167,7 @@ namespace Hindreel
 
         public string StatusTitle()
         {
+            if (Recording) return L.F(RecPaused ? "stRecPaused" : "stRecording", Clock(RecSeconds));
             switch (State)
             {
                 case RecState.Running: return L.T("stRunning");
@@ -174,12 +180,22 @@ namespace Hindreel
 
         public string StatusHint()
         {
+            if (Recording)
+            {
+                Hindreel.Recording cur = Rec.Rec;
+                if (cur != null && cur.Error != null) return cur.Error;
+                if (State != RecState.Running) return State == RecState.Failed ? (Rec.Error ?? L.T("errCapture")) : L.T("hintStarting");
+                Shortcut stop = KeyFor("record"), pause = KeyFor("pause");
+                if (stop != null && pause != null) return L.F(RecPaused ? "hintRecPausedKeys" : "hintRecKeys", stop.Keys.Display(), pause.Keys.Display());
+                if (stop != null) return L.F("hintRecStopKey", stop.Keys.Display());
+                return L.T(RecPaused ? "hintRecPaused" : "hintRec");
+            }
             switch (State)
             {
                 case RecState.Running:
                     Shortcut best = null;
                     foreach (Shortcut s in Cfg.Shortcuts)
-                        if (s.On && !s.Keys.IsEmpty && !s.Taken && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
+                        if (s.On && s.IsClip && !s.Keys.IsEmpty && !s.Taken && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
                     return best == null ? L.T("hintRunningNoKey") : L.F("hintRunning", best.Keys.Display(), L.Last(best.Seconds));
                 case RecState.Paused: return L.T("hintPaused");
                 case RecState.NoFfmpeg: return L.T("hintNoFfmpeg");
@@ -218,7 +234,134 @@ namespace Hindreel
         private void OnHotkey(int id)
         {
             if (id < 1 || id > Cfg.Shortcuts.Count) return;
-            SaveClip(Cfg.Shortcuts[id - 1].Seconds);
+            Shortcut s = Cfg.Shortcuts[id - 1];
+            if (s.Kind == "record") ToggleRecording();
+            else if (s.Kind == "pause") ToggleRecordingPause();
+            else SaveClip(s.Seconds);
+        }
+
+        public bool Recording { get { return preview ? FakeRecording > 0 : Rec.Rec != null; } }
+        public bool RecPaused { get { return preview ? FakeRecording == 2 : Rec.Rec != null && Rec.Rec.Paused; } }
+        public double RecSeconds { get { return preview ? 754 : Rec.Rec != null ? Rec.Rec.Seconds : 0; } }
+        public long RecBytes { get { return preview ? 1503238553L : Rec.Rec != null ? Rec.Rec.Bytes : 0; } }
+        public int FakeRecording;
+
+        public Shortcut KeyFor(string kind)
+        {
+            foreach (Shortcut s in Cfg.Shortcuts) if (s.On && s.Kind == kind && !s.Keys.IsEmpty && !s.Taken) return s;
+            return null;
+        }
+
+        public static string Clock(double seconds)
+        {
+            int t = (int)seconds;
+            return t >= 3600 ? string.Format("{0}:{1:00}:{2:00}", t / 3600, t / 60 % 60, t % 60) : string.Format("{0:00}:{1:00}", t / 60, t % 60);
+        }
+
+        public void ToggleRecording()
+        {
+            if (Recording) StopRecording(null);
+            else StartRecording();
+        }
+
+        public void StartRecording()
+        {
+            if (preview || Recording) return;
+            if (Cfg.Paused)
+            {
+                Cfg.Paused = false;
+                Cfg.Save();
+                ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+            }
+            else if (State != RecState.Running && State != RecState.Starting)
+            {
+                Show(false, L.T("errNotRunning"));
+                return;
+            }
+            string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
+            string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
+            if (err != null)
+            {
+                Show(false, L.T("osdRecFailed") + ". " + err);
+                return;
+            }
+            recWarned = false;
+            recTimer.Start();
+            Show(true, L.T("osdRecStarted"));
+            Notify();
+        }
+
+        public void ToggleRecordingPause()
+        {
+            if (!Recording) return;
+            bool on = !RecPaused;
+            Rec.PauseRecording(on);
+            Show(true, L.T(on ? "osdRecPaused" : "osdRecResumed"));
+            Notify();
+        }
+
+        public void StopRecording(string why)
+        {
+            if (!Recording) return;
+            recTimer.Stop();
+            MonitorInfo mon = Monitors.OfForeground();
+            Interlocked.Increment(ref saving);
+            UpdateTray();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ClipResult r = Rec.StopRecording();
+                Interlocked.Decrement(ref saving);
+                Post(delegate
+                {
+                    UpdateTray();
+                    if (r == null) return;
+                    if (r.Error == null) Show(true, (why != null ? why + ". " : "") + L.F("osdRecSaved", L.Duration(r.Seconds)), mon);
+                    else Show(false, (why != null ? why + ". " : L.T("osdFailed") + ". ") + r.Error, mon);
+                    Action h = ClipsChanged;
+                    if (h != null) h();
+                });
+            });
+        }
+
+        private void RecTick()
+        {
+            Hindreel.Recording r = Rec.Rec;
+            if (r == null) { recTimer.Stop(); return; }
+            if (r.Error != null)
+            {
+                StopRecording(L.T("osdRecStopped"));
+                return;
+            }
+            long free = Space.Free(r.Folder);
+            if (free >= 0 && free < r.Bytes + Space.Margin)
+            {
+                Log.Warn("Recording stopped, " + free / 1048576 + " MB left on " + Space.Drive(r.Folder));
+                StopRecording(L.F("osdRecSpace", Space.Drive(r.Folder)));
+                return;
+            }
+            if (!recWarned && free >= 0 && free < r.Bytes + Space.Margin + 2L * 1024 * 1024 * 1024)
+            {
+                recWarned = true;
+                Show(false, L.F("osdLowSpace", Space.Drive(r.Folder), L.Size(free)));
+            }
+            Notify();
+        }
+
+        public string SpaceText()
+        {
+            long free = preview ? 128849018880L : Space.Free(Cfg.ClipFolder);
+            if (free < 0) return "";
+            return L.F("freeOn", L.Size(free), Space.Drive(Cfg.ClipFolder));
+        }
+
+        private void RecoverRecordings()
+        {
+            string folder = Cfg.ClipFolder;
+            foreach (string dir in Hindreel.Recording.Leftovers(folder))
+            {
+                ClipResult r = Hindreel.Recording.Recover(dir, folder);
+                if (r.Error == null) Post(delegate { Show(true, L.T("osdRecovered")); Action h = ClipsChanged; if (h != null) h(); });
+            }
         }
 
         public void SaveClip(int seconds)
@@ -298,6 +441,7 @@ namespace Hindreel
         {
             Cfg.Paused = !Cfg.Paused;
             Cfg.Save();
+            if (Recording && Cfg.Paused && !RecPaused) Rec.PauseRecording(true);
             Log.Info(Cfg.Paused ? "Paused" : "Resumed");
             ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
         }
@@ -364,7 +508,7 @@ namespace Hindreel
             List<int> seen = new List<int>();
             foreach (Shortcut s in Cfg.Shortcuts)
             {
-                if (!s.On || seen.Contains(s.Seconds)) continue;
+                if (!s.On || !s.IsClip || seen.Contains(s.Seconds)) continue;
                 seen.Add(s.Seconds);
                 int secs = s.Seconds;
                 ToolStripMenuItem it = new ToolStripMenuItem(L.Cap(L.F("menuSave", L.Last(secs))), null, delegate { SaveClip(secs); });
@@ -373,6 +517,17 @@ namespace Hindreel
                 menu.Items.Add(it);
             }
             if (seen.Count > 0) menu.Items.Add(new ToolStripSeparator());
+            Shortcut rk = KeyFor("record"), pk = KeyFor("pause");
+            ToolStripMenuItem recItem = new ToolStripMenuItem(L.T(Recording ? "stopRecording" : "startRecording"), null, delegate { ToggleRecording(); });
+            if (rk != null) recItem.ShortcutKeyDisplayString = rk.Keys.Display();
+            menu.Items.Add(recItem);
+            if (Recording)
+            {
+                ToolStripMenuItem pi = new ToolStripMenuItem(L.T(RecPaused ? "resumeRecording" : "pauseRecording"), null, delegate { ToggleRecordingPause(); });
+                if (pk != null) pi.ShortcutKeyDisplayString = pk.Keys.Display();
+                menu.Items.Add(pi);
+            }
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem(L.T(Cfg.Paused ? "resume" : "pause"), null, delegate { TogglePause(); }));
             menu.Items.Add(new ToolStripMenuItem(L.T("menuFolder"), null, delegate { OpenFolder(); }));
             menu.Items.Add(new ToolStripMenuItem(L.T("menuOpen"), null, delegate { OpenWindow(); }));
@@ -458,6 +613,7 @@ namespace Hindreel
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             if (hotkeys != null) hotkeys.Dispose();
             if (download != null) download.Cancel();
+            if (Rec.Rec != null) { if (recTimer != null) recTimer.Stop(); try { Rec.StopRecording(); } catch (Exception ex) { Log.Error("Recording on quit: " + ex.Message); } }
             Rec.Dispose();
             ExitThread();
         }

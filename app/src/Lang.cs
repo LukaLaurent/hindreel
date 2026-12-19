@@ -101,14 +101,58 @@ namespace Hindreel
             { "separate", new[] { "Separate tracks", "Pistes séparées" } },
             { "separateHint", new[] { "PC sound and voice on their own tracks, for editing", "Son du PC et voix sur leur propre piste, pour le montage" } },
             { "appSounds", new[] { "App sounds", "Sons des applis" } },
-            { "appSoundsAll", new[] { "Every app is recorded", "Toutes les applis sont enregistrées" } },
-            { "appSoundsMuted", new[] { "Not recorded: {0}", "Pas enregistrées : {0}" } },
+            { "appSoundsAll", new[] { "Every app at its normal volume", "Toutes les applis à leur volume normal" } },
+            { "appIsMuted", new[] { "{0} muted", "{0} coupé" } },
             { "appSoundsNeeds", new[] { "Needs Windows 11", "Nécessite Windows 11" } },
-            { "appSoundsText", new[] { "Turn off the apps you don't want in your clips, like music. Hindreel remembers them for the next time they open.", "Désactivez les applis que vous ne voulez pas dans vos clips, comme la musique. Hindreel s'en souvient la prochaine fois qu'elles s'ouvrent." } },
+            { "appSoundsText", new[] { "Set how loud each app is in your clips, or mute one, like your music. Hindreel remembers it for the next time the app opens.", "Réglez le volume de chaque appli dans vos clips, ou coupez-en une, comme votre musique. Hindreel s'en souvient la prochaine fois que l'appli s'ouvre." } },
             { "appSoundsEmpty", new[] { "No app has made a sound yet. Open the app and play something, then come back here.", "Aucune appli n'a encore fait de son. Ouvrez l'appli et lancez un son, puis revenez ici." } },
             { "playingNow", new[] { "Playing sound now", "Joue du son en ce moment" } },
-            { "recorded", new[] { "Recorded", "Enregistrée" } },
-            { "notRecorded", new[] { "Not recorded", "Pas enregistrée" } },
+            { "mutedLabel", new[] { "Muted", "Son coupé" } },
+            { "mute", new[] { "Mute", "Couper le son" } },
+            { "unmute", new[] { "Unmute", "Remettre le son" } },
+            { "adjust", new[] { "Adjust", "Régler" } },
+            { "capture", new[] { "Capture", "Capturer" } },
+            { "recordingName", new[] { "Recording", "Enregistrement" } },
+            { "stRecording", new[] { "Recording {0}", "Enregistrement {0}" } },
+            { "stRecPaused", new[] { "Recording paused {0}", "En pause, {0}" } },
+            { "hintRecKeys", new[] { "{0} to stop and save, {1} to pause.", "{0} pour arrêter, {1} pour la pause." } },
+            { "hintRecPausedKeys", new[] { "{1} to resume, {0} to stop and save.", "{1} pour reprendre, {0} pour arrêter." } },
+            { "hintRecStopKey", new[] { "{0} to stop and save.", "{0} pour arrêter et enregistrer." } },
+            { "hintRec", new[] { "Stop to save the video in your clip folder.", "Arrêtez pour enregistrer la vidéo dans votre dossier." } },
+            { "hintRecPaused", new[] { "Resume when you are ready.", "Reprenez quand vous êtes prêt." } },
+            { "recMeta", new[] { "{0} so far, {1}", "{0} pour l'instant, {1}" } },
+            { "freeOn", new[] { "{0} free on\u00A0{1}", "{0} libres sur\u00A0{1}" } },
+            { "record", new[] { "Record", "Filmer" } },
+            { "stop", new[] { "Stop", "Arrêter" } },
+            { "startRecording", new[] { "Start recording", "Démarrer l'enregistrement" } },
+            { "stopRecording", new[] { "Stop and save the recording", "Arrêter et enregistrer" } },
+            { "pauseRecording", new[] { "Pause the recording", "Mettre l'enregistrement en pause" } },
+            { "resumeRecording", new[] { "Resume the recording", "Reprendre l'enregistrement" } },
+            { "osdRecStarted", new[] { "Recording", "Enregistrement" } },
+            { "osdRecPaused", new[] { "Recording paused", "Enregistrement en pause" } },
+            { "osdRecResumed", new[] { "Recording resumed", "Enregistrement repris" } },
+            { "osdRecSaved", new[] { "Recording saved, {0}", "Enregistrement sauvegardé, {0}" } },
+            { "osdRecFailed", new[] { "Recording could not start", "L'enregistrement n'a pas pu démarrer" } },
+            { "osdRecStopped", new[] { "Recording stopped", "Enregistrement arrêté" } },
+            { "osdRecSpace", new[] { "Recording stopped, {0} is almost full", "Enregistrement arrêté, {0} est presque plein" } },
+            { "osdLowSpace", new[] { "Low space on {0}: {1} left", "Peu d'espace sur {0} : il reste {1}" } },
+            { "osdRecovered", new[] { "An unfinished recording was saved", "Un enregistrement inachevé a été sauvegardé" } },
+            { "errSpace", new[] { "Not enough space on\u00A0{0} ({1} free)", "Pas assez d'espace sur\u00A0{0} ({1} libres)" } },
+            { "errJoinKept", new[] { "The video could not be joined, its pieces are in your clip folder", "La vidéo n'a pas pu être assemblée, ses morceaux sont dans votre dossier" } },
+            { "action", new[] { "Action", "Action" } },
+            { "actClip", new[] { "Save a clip", "Sauver un clip" } },
+            { "actRecord", new[] { "Start or stop", "Démarrer ou arrêter" } },
+            { "actPause", new[] { "Pause", "Pause" } },
+            { "kindRecord", new[] { "Start or stop recording", "Démarrer ou arrêter l'enregistrement" } },
+            { "kindPause", new[] { "Pause or resume recording", "Mettre en pause ou reprendre" } },
+            { "badgeRec", new[] { "REC", "REC" } },            { "captureScreen", new[] { "Screen", "Écran" } },
+            { "captureWindow", new[] { "Window", "Fenêtre" } },
+            { "window", new[] { "Window", "Fenêtre" } },
+            { "windowClosed", new[] { "{0} (closed)", "{0} (fermée)" } },
+            { "windowClosedHint", new[] { "Closed, the screen is recorded until it opens", "Fermée, l'écran est enregistré en attendant" } },
+            { "windowNone", new[] { "Choose a window to record", "Choisissez une fenêtre à enregistrer" } },
+            { "noWindows", new[] { "No window open", "Aucune fenêtre ouverte" } },
+            { "windowWaiting", new[] { "{0} is closed, recording the screen", "{0} est fermée, enregistrement de l'écran" } },
             { "choose", new[] { "Choose", "Choisir" } },
             { "done", new[] { "Done", "Terminé" } },
             { "folder", new[] { "Folder", "Dossier" } },
@@ -142,7 +186,7 @@ namespace Hindreel
 
             { "about", new[] { "Saves what just happened on your screen. Press a shortcut and the last seconds become a clip.", "Garde ce qui vient de se passer à l'écran. Un raccourci, et les dernières secondes deviennent un clip." } },
             { "versionLabel", new[] { "Version {0}", "Version {0}" } },
-            { "createdBy", new[] { "Created by NovaFox", "Créé par NovaFox" } },
+            { "novaSub", new[] { "More apps and games on novafox.fr", "Plus d'applis et de jeux sur novafox.fr" } },
             { "ffCredit", new[] { "Records with FFmpeg, free software under the GPL.", "Enregistre avec FFmpeg, logiciel libre sous licence GPL." } },
 
             { "menuOpen", new[] { "Open Hindreel", "Ouvrir Hindreel" } },
@@ -197,11 +241,11 @@ namespace Hindreel
 
         public static string Size(long bytes)
         {
-            if (bytes < 1024 * 1024) return (bytes / 1024) + (Lang == "fr" ? " Ko" : " KB");
+            if (bytes < 1024 * 1024) return (bytes / 1024) + (Lang == "fr" ? "\u00A0Ko" : "\u00A0KB");
             double mb = bytes / (1024.0 * 1024.0);
             System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.GetCultureInfo(Lang == "fr" ? "fr-FR" : "en-US");
-            if (mb < 1024) return mb.ToString(mb < 10 ? "0.0" : "0", ci) + (Lang == "fr" ? " Mo" : " MB");
-            return (mb / 1024).ToString("0.0", ci) + (Lang == "fr" ? " Go" : " GB");
+            if (mb < 1024) return mb.ToString(mb < 10 ? "0.0" : "0", ci) + (Lang == "fr" ? "\u00A0Mo" : "\u00A0MB");
+            return (mb / 1024).ToString("0.0", ci) + (Lang == "fr" ? "\u00A0Go" : "\u00A0GB");
         }
 
         public static string Last(double seconds)

@@ -60,16 +60,18 @@ Free, no account, no ads. Your clips never leave your PC.
 
 **What's new in this version**
 
-Choose which apps are recorded: leave your music or chat out of your clips. Sharper taskbar icon and smoother list hover.
+Record full videos too, with shortcuts to start, stop and pause. Capture one window instead of the whole screen. A volume mixer for each app, so your music can be quieter or left out. Hindreel now watches the free space on your drive and stops a recording safely before it fills up.
 
 **Product features**
 
 - Save the last seconds of your screen with one shortcut
 - Several shortcuts, each with its own clip length
 - PC sound and microphone, each with its own volume, mixed or on separate tracks
-- Leave chosen apps out of your clips, like your music (Windows 11)
+- Record full videos with start, stop and pause shortcuts
+- A volume for each app, or mute one, like your music (Windows 11)
+- Capture the whole screen or a single window
 - Hardware encoding on NVIDIA, AMD and Intel graphics, with a CPU fallback
-- Choose the screen, resolution, frame rate and quality
+- Choose the screen or window, resolution, frame rate and quality
 - Clips list with previews, play, show in folder and delete
 - Starts with Windows if you want, waits quietly in the tray
 - English and French, light, dark or system theme
@@ -80,7 +82,7 @@ Choose which apps are recorded: leave your music or chat out of your clips. Shar
 
 **Short description**: Save the last seconds of your screen with one shortcut.
 
-**Search terms**: replay, clip, screen recorder, instant replay, game clip, record screen, capture
+**Search terms**: replay, clip, screen recorder, instant replay, game clip, record screen, window capture
 
 **Copyright**: © 2026 NovaFox
 
@@ -100,16 +102,18 @@ Gratuit, sans compte, sans publicité. Vos clips ne quittent jamais votre PC.
 
 **Nouveautés de cette version**
 
-Choisissez les applis enregistrées : laissez votre musique ou vos appels hors de vos clips. Icône de barre des tâches plus nette et survol de liste plus doux.
+Filmez aussi des vidéos complètes, avec des raccourcis pour démarrer, arrêter et mettre en pause. Capturez une seule fenêtre au lieu de tout l'écran. Un mélangeur de volume pour chaque appli, pour baisser votre musique ou la laisser de côté. Hindreel surveille l'espace libre sur votre disque et arrête un enregistrement proprement avant qu'il soit plein.
 
 **Fonctionnalités**
 
 - Enregistrez les dernières secondes de votre écran avec un raccourci
 - Plusieurs raccourcis, chacun avec sa durée de clip
 - Son du PC et micro, chacun avec son volume, mélangés ou sur des pistes séparées
-- Laissez certaines applis hors de vos clips, comme votre musique (Windows 11)
+- Filmez des vidéos complètes avec des raccourcis pour démarrer, arrêter et mettre en pause
+- Un volume pour chaque appli, ou coupez-en une, comme votre musique (Windows 11)
+- Capture de tout l'écran ou d'une seule fenêtre
 - Encodage matériel sur cartes NVIDIA, AMD et Intel, avec repli sur le processeur
-- Choix de l'écran, de la résolution, des images par seconde et de la qualité
+- Choix de l'écran ou de la fenêtre, de la résolution, des images par seconde et de la qualité
 - Liste des clips avec aperçus, lecture, ouverture du dossier et suppression
 - Démarre avec Windows si vous voulez, attend discrètement dans la zone de notification
 - Anglais et français, thème clair, sombre ou système
@@ -122,6 +126,6 @@ Choisissez les applis enregistrées : laissez votre musique ou vos appels hors d
 
 Paste this in "Notes for certification":
 
-Hindreel is a desktop (Win32) app packaged as MSIX. It needs runFullTrust because it captures the screen with the Desktop Duplication API, records PC sound and the microphone with WASAPI, and registers global keyboard shortcuts. To test: start Hindreel, wait a few seconds, then press Ctrl+Alt+F7. A 30 second clip is saved to Videos\Hindreel and appears in the Home tab. The bundled FFmpeg (GPL, from gyan.dev) is run as a separate process to encode the video. The app makes no network requests. Start with Windows uses the windows.startupTask extension and is off by default.
+Hindreel is a desktop (Win32) app packaged as MSIX. It needs runFullTrust because it captures the screen with the Desktop Duplication API, records PC sound and the microphone with WASAPI, and registers global keyboard shortcuts. To test: start Hindreel, wait a few seconds, then press Ctrl+Alt+F7. A 30 second clip is saved to Videos\Hindreel and appears in the Home tab. The bundled FFmpeg (GPL, from gyan.dev) is run as a separate process to encode the video. The About page has a button that opens our website, novafox.fr, in the browser; the app itself makes no network requests. Window capture uses Windows.Graphics.Capture (graphicsCaptureProgrammatic and graphicsCaptureWithoutBorder, so the chosen window can be recorded without a picker and without a yellow border). Start with Windows uses the windows.startupTask extension and is off by default.
 
 **Restricted capability justification (runFullTrust)**: Hindreel is a Win32 desktop app. It needs full trust for screen capture with the Desktop Duplication API, audio capture with WASAPI, global hotkeys and running the bundled FFmpeg encoder.

@@ -192,6 +192,9 @@ namespace Hindreel
     {
         public int Exclude;
         public readonly List<int> Include = new List<int>();
+        public readonly Dictionary<int, float> Gains = new Dictionary<int, float>();
+
+        public float GainOf(int pid) { float g; return Gains.TryGetValue(pid, out g) ? g : 1f; }
 
         public string Key
         {
@@ -380,18 +383,25 @@ namespace Hindreel
             return false;
         }
 
-        public static AppPlan Plan(string[] muted)
+        public static AppPlan Plan(Dictionary<string, float> gains)
         {
-            if (muted == null || muted.Length == 0 || !Supported) return null;
-            HashSet<string> off = new HashSet<string>();
-            foreach (string m in muted) off.Add(Key(m));
+            if (gains == null || gains.Count == 0 || !Supported) return null;
             List<AppSession> sessions = SessionsHere(false);
+            Dictionary<int, float> gain = new Dictionary<int, float>();
             List<int> excluded = new List<int>(), others = new List<int>();
-            foreach (AppSession s in sessions) (off.Contains(Key(s.Exe)) ? excluded : others).Add(s.Pid);
-            if (excluded.Count == 0) return null;
+            bool custom = false;
+            foreach (AppSession s in sessions)
+            {
+                float g;
+                if (!gains.TryGetValue(Key(s.Exe), out g)) g = 1f;
+                gain[s.Pid] = g;
+                if (g <= 0f) excluded.Add(s.Pid);
+                else { others.Add(s.Pid); if (g != 1f) custom = true; }
+            }
+            if (excluded.Count == 0 && !custom) return null;
             Dictionary<int, int> parents = Parents();
             AppPlan plan = new AppPlan();
-            if (excluded.Count == 1)
+            if (!custom && excluded.Count == 1)
             {
                 bool safe = true;
                 foreach (int o in others) if (Descends(o, excluded[0], parents)) { safe = false; break; }
@@ -401,18 +411,18 @@ namespace Hindreel
             foreach (int o in others)
             {
                 bool covers = false;
-                foreach (int x in excluded) if (Descends(x, o, parents)) { covers = true; break; }
+                foreach (AppSession x in sessions)
+                    if (x.Pid != o && gain[x.Pid] != gain[o] && Descends(x.Pid, o, parents)) { covers = true; break; }
                 if (!covers) keep.Add(o);
             }
             foreach (int k in keep)
             {
                 bool child = false;
                 foreach (int a in keep) if (a != k && Descends(k, a, parents)) { child = true; break; }
-                if (!child) plan.Include.Add(k);
+                if (!child) { plan.Include.Add(k); plan.Gains[k] = gain[k]; }
             }
             return plan;
         }
-
         public static IAudioClient Open(int pid, bool exclude, out EventWaitHandle ev)
         {
             ev = null;
@@ -475,7 +485,8 @@ namespace Hindreel
         public string Exe;
         public string Name;
         public bool Playing;
-        public bool On = true;
+        public int Volume = 100;
+        public bool Muted;
     }
 
     internal static class AppSounds
@@ -483,10 +494,13 @@ namespace Hindreel
         public static string Hint(Settings c)
         {
             if (!AppAudio.Supported) return L.T("appSoundsNeeds");
-            if (c.MutedApps.Count == 0) return L.T("appSoundsAll");
-            List<string> names = new List<string>();
-            foreach (MutedApp m in c.MutedApps) names.Add(m.Name);
-            return L.F("appSoundsMuted", string.Join(", ", names.ToArray()));
+            List<string> parts = new List<string>();
+            foreach (AppVolume v in c.AppVolumes)
+            {
+                if (v.Muted) parts.Add(L.F("appIsMuted", v.Name));
+                else if (v.Volume != 100) parts.Add(v.Name + " " + v.Volume + " %");
+            }
+            return parts.Count == 0 ? L.T("appSoundsAll") : string.Join(", ", parts.ToArray());
         }
 
         private static List<AppSoundItem> Items(Settings c)
@@ -505,18 +519,19 @@ namespace Hindreel
                 }
                 if (s.Playing) it.Playing = true;
             }
-            foreach (MutedApp m in c.MutedApps)
+            foreach (AppVolume v in c.AppVolumes)
             {
-                string k = AppAudio.Key(m.Exe);
+                string k = AppAudio.Key(v.Exe);
                 AppSoundItem it;
                 if (!map.TryGetValue(k, out it))
                 {
                     it = new AppSoundItem();
-                    it.Exe = m.Exe;
-                    it.Name = m.Name;
+                    it.Exe = v.Exe;
+                    it.Name = v.Name;
                     map[k] = it;
                 }
-                it.On = false;
+                it.Volume = v.Volume;
+                it.Muted = v.Muted;
             }
             List<AppSoundItem> list = new List<AppSoundItem>(map.Values);
             list.Sort(delegate(AppSoundItem a, AppSoundItem b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
@@ -533,81 +548,108 @@ namespace Hindreel
             Func<float, int> D = delegate(float v) { return (int)Math.Round(v * sc); };
             Palette p = Theme.P;
             Form f = new DialogShell();
+            f.Text = "Hindreel";
+            f.BackColor = p.Bg;
+            f.Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
+            int w = D(560), pad = D(26);
+            Label t = Ui.Text(L.T("appSounds"), Fonts.Head(19f * sc), p.Text, p.Bg);
+            t.Location = new Point(pad, D(24));
+            t.MaximumSize = new Size(w - 2 * pad, 0);
+            f.Controls.Add(t);
+            Label b = Ui.Text(L.T("appSoundsText"), Fonts.Body(14f * sc), p.Muted, p.Bg);
+            b.Location = new Point(pad, t.Top + t.PreferredHeight + D(10));
+            b.MaximumSize = new Size(w - 2 * pad, 0);
+            f.Controls.Add(b);
+            int y = b.Top + b.PreferredHeight + D(18);
+            Action<bool> apply = delegate(bool save)
             {
-                f.Text = "Hindreel";
-                f.BackColor = p.Bg;
-                f.Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
-                int w = D(480), pad = D(26);
-                Label t = Ui.Text(L.T("appSounds"), Fonts.Head(19f * sc), p.Text, p.Bg);
-                t.Location = new Point(pad, D(24));
-                t.MaximumSize = new Size(w - 2 * pad, 0);
-                f.Controls.Add(t);
-                Label b = Ui.Text(L.T("appSoundsText"), Fonts.Body(14f * sc), p.Muted, p.Bg);
-                b.Location = new Point(pad, t.Top + t.PreferredHeight + D(10));
-                b.MaximumSize = new Size(w - 2 * pad, 0);
-                f.Controls.Add(b);
-                int y = b.Top + b.PreferredHeight + D(18);
-                Action apply = delegate
-                {
-                    app.Cfg.MutedApps.Clear();
-                    foreach (AppSoundItem it in items)
-                        if (!it.On)
-                        {
-                            MutedApp m = new MutedApp();
-                            m.Exe = it.Exe;
-                            m.Name = it.Name;
-                            app.Cfg.MutedApps.Add(m);
-                        }
-                    app.Cfg.Save();
-                    app.Rec.SetMuted(app.Cfg.MutedExes);
-                    Log.Info("Apps not recorded: " + (app.Cfg.MutedApps.Count == 0 ? "none" : string.Join(", ", app.Cfg.MutedExes)));
-                };
-                if (items.Count == 0)
-                {
-                    Card empty = new Card(sc);
-                    Label e = Ui.Text(L.T("appSoundsEmpty"), Fonts.Body(13.5f * sc), p.Muted, p.Surface);
-                    e.MaximumSize = new Size(w - 2 * pad - D(40), 0);
-                    e.Location = new Point(D(20), D(18));
-                    empty.Bounds = new Rectangle(pad, y, w - 2 * pad, e.PreferredHeight + D(36));
-                    empty.Controls.Add(e);
-                    f.Controls.Add(empty);
-                    y = empty.Bottom;
-                }
-                else
-                {
-                    int rowH = D(66), visible = Math.Min(items.Count, 6);
-                    bool scroll = items.Count > visible;
-                    Card card = new Card(sc);
-                    card.Bounds = new Rectangle(pad, y, w - 2 * pad, visible * rowH + D(10));
-                    f.Controls.Add(card);
-                    Pane host = new Pane();
-                    host.BackColor = p.Surface;
-                    host.Bounds = new Rectangle(D(5), D(5), card.Width - D(10), card.Height - D(10));
-                    host.AutoScroll = scroll;
-                    card.Controls.Add(host);
-                    int inner = scroll ? host.Width - SystemInformation.VerticalScrollBarWidth : host.Width;
-                    for (int i = 0; i < items.Count; i++)
+                if (app == null) return;
+                List<AppVolume> list = new List<AppVolume>();
+                foreach (AppSoundItem it in items)
+                    if (it.Muted || it.Volume != 100)
                     {
-                        AppSoundItem it = items[i];
-                        AppSoundRow row = new AppSoundRow(sc, it, i > 0);
-                        row.Bounds = new Rectangle(0, i * rowH, inner, rowH);
-                        Toggle tg = new Toggle(sc, it.On);
-                        tg.Location = new Point(inner - D(14) - tg.Width, (rowH - tg.Height) / 2);
-                        row.TextRight = tg.Left - D(12);
-                        tg.Changed += delegate { it.On = tg.Checked; row.Invalidate(); apply(); };
-                        row.Click += delegate { tg.Checked = !tg.Checked; it.On = tg.Checked; row.Invalidate(); apply(); };
-                        row.Controls.Add(tg);
-                        host.Controls.Add(row);
+                        AppVolume v = new AppVolume();
+                        v.Exe = it.Exe;
+                        v.Name = it.Name;
+                        v.Volume = it.Volume;
+                        v.Muted = it.Muted;
+                        list.Add(v);
                     }
-                    y = card.Bottom;
-                }
-                PillButton ok = new PillButton(sc, L.T("done"), true, delegate { f.DialogResult = DialogResult.OK; f.Close(); });
-                ok.Location = new Point(w - pad - ok.Width, y + D(20));
-                f.Controls.Add(ok);
-                f.ClientSize = new Size(w, ok.Bottom + D(24));
-                f.StartPosition = FormStartPosition.CenterParent;
-                f.ActiveControl = ok;
+                app.Cfg.AppVolumes = list;
+                app.Rec.SetAppGains(app.Cfg.AppGains);
+                if (!save) return;
+                app.Cfg.Save();
+                Log.Info("App sounds: " + (list.Count == 0 ? "all normal" : AppSounds.Hint(app.Cfg)));
+            };
+            if (items.Count == 0)
+            {
+                Card empty = new Card(sc);
+                Label e = Ui.Text(L.T("appSoundsEmpty"), Fonts.Body(13.5f * sc), p.Muted, p.Surface);
+                e.MaximumSize = new Size(w - 2 * pad - D(40), 0);
+                e.Location = new Point(D(20), D(18));
+                empty.Bounds = new Rectangle(pad, y, w - 2 * pad, e.PreferredHeight + D(36));
+                empty.Controls.Add(e);
+                f.Controls.Add(empty);
+                y = empty.Bottom;
             }
+            else
+            {
+                int rowH = D(66), visible = Math.Min(items.Count, 6);
+                bool scroll = items.Count > visible;
+                Card card = new Card(sc);
+                card.Bounds = new Rectangle(pad, y, w - 2 * pad, visible * rowH + D(10));
+                f.Controls.Add(card);
+                Pane host = new Pane();
+                host.BackColor = p.Surface;
+                host.Bounds = new Rectangle(D(5), D(5), card.Width - D(10), card.Height - D(10));
+                host.AutoScroll = scroll;
+                card.Controls.Add(host);
+                int inner = scroll ? host.Width - SystemInformation.VerticalScrollBarWidth : host.Width;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    AppSoundItem it = items[i];
+                    AppSoundRow row = new AppSoundRow(sc, it, i > 0);
+                    row.Bounds = new Rectangle(0, i * rowH, inner, rowH);
+                    IconButton mute = new IconButton(sc, it.Muted ? Glyphs.Muted : Glyphs.Speaker, L.T(it.Muted ? "unmute" : "mute"), false, null);
+                    mute.Active = it.Muted;
+                    mute.Location = new Point(inner - D(12) - mute.Width, (rowH - mute.Height) / 2);
+                    Slider vol = new Slider(sc, 0, 200, 5, it.Volume, D(210));
+                    vol.Location = new Point(mute.Left - D(4) - vol.Width, (rowH - vol.Height) / 2);
+                    row.TextRight = vol.Left - D(10);
+                    mute.Click += delegate
+                    {
+                        it.Muted = !it.Muted;
+                        mute.Glyph = it.Muted ? Glyphs.Muted : Glyphs.Speaker;
+                        mute.Active = it.Muted;
+                        mute.AccessibleName = L.T(it.Muted ? "unmute" : "mute");
+                        row.Invalidate();
+                        apply(true);
+                    };
+                    vol.Changed += delegate
+                    {
+                        it.Volume = vol.Value;
+                        if (it.Muted)
+                        {
+                            it.Muted = false;
+                            mute.Glyph = Glyphs.Speaker;
+                            mute.Active = false;
+                            row.Invalidate();
+                        }
+                        apply(false);
+                    };
+                    vol.Committed += delegate { apply(true); };
+                    row.Controls.Add(vol);
+                    row.Controls.Add(mute);
+                    host.Controls.Add(row);
+                }
+                y = card.Bottom;
+            }
+            PillButton ok = new PillButton(sc, L.T("done"), true, delegate { f.DialogResult = DialogResult.OK; f.Close(); });
+            ok.Location = new Point(w - pad - ok.Width, y + D(20));
+            f.Controls.Add(ok);
+            f.ClientSize = new Size(w, ok.Bottom + D(24));
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.ActiveControl = ok;
             return f;
         }
 
@@ -615,13 +657,15 @@ namespace Hindreel
         {
             List<AppSoundItem> list = new List<AppSoundItem>();
             string[] names = { "Discord", "Google Chrome", "Spotify", "Valorant" };
+            int[] vols = { 60, 100, 100, 100 };
             for (int i = 0; i < names.Length; i++)
             {
                 AppSoundItem it = new AppSoundItem();
                 it.Name = names[i];
                 it.Exe = names[i] + ".exe";
                 it.Playing = i != 1;
-                it.On = names[i] != "Spotify";
+                it.Volume = vols[i];
+                it.Muted = names[i] == "Spotify";
                 list.Add(it);
             }
             return list;
@@ -638,6 +682,7 @@ namespace Hindreel
         {
             this.item = item;
             this.divider = divider;
+            Cursor = Cursors.Default;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -650,16 +695,163 @@ namespace Hindreel
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
             int tx = D(16);
             int tw = Math.Max(D(40), (TextRight > 0 ? TextRight : Width - D(12)) - tx);
-            TextRenderer.DrawText(g, item.Name, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(13), tw, D(22)), p.Text,
-                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
-            string sub = L.T(item.On ? "recorded" : "notRecorded");
-            if (item.Playing)
+            string sub = item.Muted ? L.T("mutedLabel") : item.Playing ? L.T("playingNow") : null;
+            TextFormatFlags fl = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+            if (sub == null)
             {
-                string play = L.T("playingNow");
-                sub += ", " + char.ToLower(play[0]) + play.Substring(1);
+                TextRenderer.DrawText(g, item.Name, Fonts.Strong(14.5f * Sc), new Rectangle(tx, 0, tw, Height), p.Text, fl);
+                return;
             }
-            TextRenderer.DrawText(g, sub, Fonts.Body(13f * Sc), new Rectangle(tx, D(36), tw, D(20)), p.Muted,
-                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, item.Name, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(13), tw, D(22)), p.Text, fl);
+            TextRenderer.DrawText(g, sub, Fonts.Body(13f * Sc), new Rectangle(tx, D(36), tw, D(20)), p.Muted, fl);
+        }
+    }
+}
+'@,
+@'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Hindreel
+{
+    internal sealed class WinInfo
+    {
+        public IntPtr Hwnd;
+        public string Exe;
+        public string Name;
+        public string Title;
+        public int Width, Height;
+        public RECT Rect;
+        public bool Minimized;
+    }
+
+    internal static class AppWindows
+    {
+        private delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, int cmd);
+        [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT value, int size);
+
+        private static readonly HashSet<string> skipClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd" };
+
+        public static List<WinInfo> All()
+        {
+            List<WinInfo> list = new List<WinInfo>();
+            int self = Process.GetCurrentProcess().Id;
+            Dictionary<uint, string[]> names = new Dictionary<uint, string[]>();
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                try
+                {
+                    if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+                    if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+                    int cloaked;
+                    if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+                    int len = GetWindowTextLength(h);
+                    if (len == 0) return true;
+                    StringBuilder cls = new StringBuilder(256);
+                    GetClassName(h, cls, 256);
+                    if (skipClasses.Contains(cls.ToString())) return true;
+                    uint pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid == 0 || pid == self) return true;
+                    StringBuilder title = new StringBuilder(len + 1);
+                    GetWindowText(h, title, len + 1);
+                    RECT r;
+                    if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) return true;
+                    bool min = IsIconic(h);
+                    if (!min && (r.Width < 160 || r.Height < 100)) return true;
+                    string[] n;
+                    if (!names.TryGetValue(pid, out n))
+                    {
+                        n = null;
+                        try
+                        {
+                            using (Process p = Process.GetProcessById((int)pid))
+                            {
+                                string desc = null;
+                                try { desc = p.MainModule.FileVersionInfo.FileDescription; } catch { }
+                                n = new[] { p.ProcessName + ".exe", string.IsNullOrEmpty(desc) || desc.Trim().Length == 0 ? p.ProcessName : desc.Trim() };
+                            }
+                        }
+                        catch { }
+                        names[pid] = n;
+                    }
+                    if (n == null) return true;
+                    WinInfo w = new WinInfo();
+                    w.Hwnd = h;
+                    w.Exe = n[0];
+                    w.Name = n[1];
+                    w.Title = title.ToString();
+                    w.Rect = r;
+                    w.Width = r.Width;
+                    w.Height = r.Height;
+                    w.Minimized = min;
+                    list.Add(w);
+                }
+                catch { }
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        public static List<WinInfo> List()
+        {
+            Dictionary<string, WinInfo> best = new Dictionary<string, WinInfo>();
+            List<string> order = new List<string>();
+            foreach (WinInfo w in All())
+            {
+                string k = AppAudio.Key(w.Exe);
+                WinInfo cur;
+                if (!best.TryGetValue(k, out cur)) { best[k] = w; order.Add(k); continue; }
+                if (Better(w, cur)) best[k] = w;
+            }
+            List<WinInfo> list = new List<WinInfo>();
+            foreach (string k in order) list.Add(best[k]);
+            list.Sort(delegate(WinInfo a, WinInfo b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
+            return list;
+        }
+
+        private static bool Better(WinInfo a, WinInfo b)
+        {
+            if (a.Minimized != b.Minimized) return !a.Minimized;
+            return (long)a.Width * a.Height > (long)b.Width * b.Height;
+        }
+
+        public static WinInfo Find(string exe)
+        {
+            if (string.IsNullOrEmpty(exe)) return null;
+            string k = AppAudio.Key(exe);
+            WinInfo found = null;
+            foreach (WinInfo w in All())
+                if (AppAudio.Key(w.Exe) == k && (found == null || Better(w, found))) found = w;
+            return found;
+        }
+
+        [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
+
+        public static void Nudge(IntPtr hwnd)
+        {
+            try { RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, 0x485); } catch { }
+        }
+
+        public static string Spot(WinInfo w)
+        {
+            if (w == null || w.Minimized) return "";
+            return w.Hwnd.ToInt64() + ":" + w.Rect.Left + "," + w.Rect.Top + "," + w.Rect.Right + "," + w.Rect.Bottom;
         }
     }
 }
@@ -835,7 +1027,10 @@ namespace Hindreel
 
         public readonly string PipePath;
         public volatile float Level;
-        public volatile string[] Muted;
+        private volatile Dictionary<string, float> appGains;
+        private volatile bool replan;
+
+        public void SetGains(Dictionary<string, float> gains) { appGains = gains; replan = true; }
 
         public AudioSource(string label, int flow, string deviceId, float gain)
         {
@@ -870,6 +1065,7 @@ namespace Hindreel
             public int Pid;
             public bool Exclude;
             public long LastData = -100000;
+            public float AppGain = 1f;
 
             public void Dispose()
             {
@@ -1029,11 +1225,12 @@ namespace Hindreel
                 while (!stop)
                 {
                     long now = clock.ElapsedMilliseconds;
+                    if (replan) { replan = false; nextPlan = 0; }
                     if (flow == AudioDevices.Render && now >= nextPlan)
                     {
                         nextPlan = now + 2000;
                         AppPlan plan = null;
-                        try { plan = AppAudio.Plan(Muted); }
+                        try { plan = AppAudio.Plan(appGains); }
                         catch (Exception ex) { Log.Warn("Audio " + label + ": " + ex.Message); }
                         string key = plan == null ? "S" : plan.Key;
                         if (key != planKey)
@@ -1060,6 +1257,7 @@ namespace Hindreel
                             }
                             Log.Info("Audio " + label + ": " + (planKey == "S" ? "all apps" : Describe(plan)));
                         }
+                        if (plan != null) foreach (Capture c in apps) c.AppGain = c.Exclude ? 1f : plan.GainOf(c.Pid);
                     }
                     if (planKey == "S")
                     {
@@ -1220,8 +1418,9 @@ namespace Hindreel
                 {
                     l = Sample(raw, f * stride, c);
                     r = ch > 1 ? Sample(raw, f * stride + bps, c) : l;
-                    l *= gain;
-                    r *= gain;
+                    float gg = gain * c.AppGain;
+                    l *= gg;
+                    r *= gg;
                     if (l > 1) l = 1; else if (l < -1) l = -1;
                     if (r > 1) r = 1; else if (r < -1) r = -1;
                 }
@@ -1406,7 +1605,7 @@ namespace Hindreel
             bool now = IsHandleCreated && ClientRectangle.Contains(PointToClient(Cursor.Position));
             if (now == hot) return;
             hot = now;
-            foreach (Control c in Controls) c.BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
+            BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
             Invalidate(true);
         }
 
@@ -1716,6 +1915,67 @@ namespace Hindreel
             base.Dispose(disposing);
         }
     }
+
+    internal sealed class NovaLink : Painted
+    {
+        private readonly Image nova;
+        private readonly string title, sub;
+
+        public NovaLink(float sc, string title, string sub) : base(sc)
+        {
+            this.title = title;
+            this.sub = sub;
+            try
+            {
+                string f = System.IO.Path.Combine(Program.AssetsDir, "nova.png");
+                if (System.IO.File.Exists(f)) nova = Image.FromStream(new System.IO.MemoryStream(System.IO.File.ReadAllBytes(f)));
+            }
+            catch { nova = null; }
+            AccessibleName = "novafox.fr";
+            int tw = Math.Max(TextRenderer.MeasureText(title, Fonts.Strong(14.5f * sc), Size.Empty, TextFormatFlags.NoPadding).Width,
+                TextRenderer.MeasureText(sub, Fonts.Body(12.5f * sc), Size.Empty, TextFormatFlags.NoPadding).Width);
+            Size = new Size(D(14) + D(36) + D(12) + tw + D(22), D(62));
+            Click += delegate { Program.OpenPath("https://novafox.fr"); };
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { OnClick(EventArgs.Empty); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Palette p = Theme.P;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Icons.Rounded(r, 14 * Sc))
+            using (SolidBrush br = new SolidBrush(Hover ? p.Surface2 : p.Surface))
+            using (Pen pen = new Pen(Hover ? p.Orange : p.Border, Math.Max(1f, Sc)))
+            {
+                g.FillPath(br, path);
+                g.DrawPath(pen, path);
+            }
+            RectangleF ib = new RectangleF(D(14), (Height - D(36)) / 2f, D(36), D(36));
+            if (nova != null)
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(nova, ib);
+            }
+            int tx = (int)ib.Right + D(12);
+            TextRenderer.DrawText(g, title, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(11), Width - tx - D(10), D(22)), p.Text,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, sub, Fonts.Body(12.5f * Sc), new Rectangle(tx, D(32), Width - tx - D(10), D(20)), p.Muted,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            if (ShowRing) Ring(g, RectangleF.Inflate(r, -1, -1), 14 * Sc);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && nova != null) nova.Dispose();
+            base.Dispose(disposing);
+        }
+    }
 }
 '@,
 @'
@@ -1735,6 +1995,7 @@ namespace Hindreel
         public static int SelfTest(string mode)
         {
             if (mode == "install") return InstallTest();
+            if (mode == "recover") { foreach (string dir in Hindreel.Recording.Leftovers(Settings.Load().ClipFolder)) { ClipResult rc = Hindreel.Recording.Recover(dir, Settings.Load().ClipFolder); Console.WriteLine("Recovered: " + (rc.Error ?? rc.Path) + " " + rc.Seconds.ToString("0.0") + " s"); } return 0; }
             Settings cfg = Settings.Load();
             if (mode.Contains("mic")) cfg.Mic = true;
             if (mode.Contains("nosys")) cfg.SystemAudio = false;
@@ -1742,6 +2003,7 @@ namespace Hindreel
             if (mode.Contains("720")) cfg.Resolution = "720";
             if (mode.Contains("cpu")) cfg.Encoder = "cpu";
             if (mode.Contains("30fps")) cfg.Fps = 30;
+            if (mode.Contains("window")) { cfg.CaptureMode = "window"; cfg.WindowExe = Environment.GetEnvironmentVariable("HINDREEL_WINDOW") ?? "notepad.exe"; }
             int wait = mode.Contains("long") ? 20 : 8;
             Console.WriteLine("FFmpeg: " + Ffmpeg.Exe + " " + Ffmpeg.Version);
             foreach (ScreenInfo s in Screens.List())
@@ -1764,12 +2026,29 @@ namespace Hindreel
             for (int i = 0; i < wait; i++)
             {
                 Thread.Sleep(1000);
+                if (mode.Contains("window")) Console.WriteLine("window missing=" + rec.WindowMissing + " " + rec.Detail);
                 Console.WriteLine(string.Format("t={0}s buffered={1:0.0}s mem={2}KB sys={3:0.00} mic={4:0.00}", i + 1, rec.BufferedSeconds, rec.MemoryBytes / 1024, rec.SystemLevel, rec.MicLevel));
             }
             me.Refresh();
             Console.WriteLine("Host CPU over " + wait + " s: " + ((me.TotalProcessorTime - cpu0).TotalMilliseconds / (wait * 10.0 * Environment.ProcessorCount)).ToString("0.00") + " %");
             string folder = Path.Combine(Program.DataDir, "selftest-clips");
-            ClipResult r = rec.Save(5, folder, mode.Contains("mkv") ? "mkv" : "mp4", ActiveApp.Name() ?? "Test");
+            if (mode.Contains("record"))
+            {
+                Console.WriteLine("Start: " + (rec.StartRecording(folder, "mp4", "RecTest") ?? "ok"));
+                Thread.Sleep(4000);
+                rec.PauseRecording(true);
+                Thread.Sleep(2000);
+                rec.PauseRecording(false);
+                rec.Restart(cfg);
+                sw.Restart();
+                while (rec.State != RecState.Running && sw.ElapsedMilliseconds < 20000) Thread.Sleep(100);
+                Thread.Sleep(3000);
+                Console.WriteLine("Recorded " + rec.Rec.Seconds.ToString("0.0") + " s, " + rec.Rec.Bytes / 1024 + " KB, parts " + rec.Rec.Parts.Count + ", free " + Space.Free(folder) / 1048576 + " MB on " + Space.Drive(folder));
+                ClipResult rr = rec.StopRecording();
+                Console.WriteLine("Recording: " + (rr.Error ?? rr.Path) + " " + rr.Seconds.ToString("0.0") + " s " + rr.Bytes / 1024 + " KB");
+                Console.WriteLine("Leftovers: " + Hindreel.Recording.Leftovers(folder).Count);
+                Console.WriteLine("Space message: " + Space.Message(folder));
+            }            ClipResult r = rec.Save(5, folder, mode.Contains("mkv") ? "mkv" : "mp4", ActiveApp.Name() ?? "Test");
             Console.WriteLine("Save: " + (r.Error ?? r.Path) + " " + r.Seconds.ToString("0.0") + " s " + r.Bytes / 1024 + " KB");
             if (mode.Contains("restart"))
             {
@@ -1829,7 +2108,21 @@ namespace Hindreel
                     app.FakeState = RecState.Paused;
                     Shot(app, MainForm.PageHome, 0, pre + "home-paused.png");
                     app.FakeState = RecState.Running;
-                    using (Bitmap b = Osd.Render(L.F("osdSaved", "30 s"), true, 1.5f)) b.Save(pre + "osd.png", ImageFormat.Png);
+                    app.FakeRecording = 1;
+                    Shot(app, MainForm.PageHome, 0, pre + "home-rec.png");
+                    app.FakeRecording = 2;
+                    Shot(app, MainForm.PageHome, 0, pre + "home-recpaused.png");
+                    app.FakeRecording = 0;
+                    app.Cfg.CaptureMode = "window";
+                    app.Cfg.WindowExe = "Valorant.exe";
+                    app.Cfg.WindowName = "Valorant";
+                    Shot(app, MainForm.PageSettings, 1, pre + "settings-window.png");
+                    app.Cfg.CaptureMode = "screen";
+                    Shot(app, MainForm.PageHome, 0, pre + "hover-home.png", true);
+                    Shot(app, MainForm.PageShortcuts, 0, pre + "hover-shortcuts.png", true);
+                    for (int s = 0; s < 4; s++) Shot(app, MainForm.PageSettings, s, pre + "hover-settings-" + s + ".png", true);
+                    Shot(app, MainForm.PageAbout, 0, pre + "hover-about.png", true);
+                    using (Form d = AppSounds.Build(1f, app, AppSounds.Sample())) { ForceHover(d); Snap(d, pre + "hover-appsounds.png"); }                    using (Bitmap b = Osd.Render(L.F("osdSaved", "30 s"), true, 1.5f)) b.Save(pre + "osd.png", ImageFormat.Png);
                     using (Bitmap b = Osd.Render(L.T("osdFailed"), false, 1.5f)) b.Save(pre + "osd-failed.png", ImageFormat.Png);
                     using (WelcomeForm w = new WelcomeForm(app.Cfg)) Snap(w, pre + "welcome.png");
                     using (Form d = AppSounds.Build(1f, app, AppSounds.Sample())) Snap(d, pre + "appsounds.png");
@@ -1838,7 +2131,7 @@ namespace Hindreel
                 }
             }
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
-            Mark[] marks = { Mark.Ready, Mark.Saving, Mark.Off, Mark.Problem };
+            Mark[] marks = { Mark.Ready, Mark.Saving, Mark.Off, Mark.Problem, Mark.Recording, Mark.RecPaused };
             using (Bitmap sheet = new Bitmap(360, marks.Length * 140))
             using (Graphics g = Graphics.FromImage(sheet))
             {
@@ -1858,11 +2151,36 @@ namespace Hindreel
 
         private static void Shot(TrayApp app, int page, int sub, string path)
         {
+            Shot(app, page, sub, path, false);
+        }
+
+        private static void Shot(TrayApp app, int page, int sub, string path, bool hover)
+        {
             using (MainForm f = new MainForm(app, page))
             {
                 f.SettingsSection = sub;
                 f.Rebuild();
+                if (hover) ForceHover(f);
                 Snap(f, path);
+            }
+        }
+
+        private static void ForceHover(Control root)
+        {
+            System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            foreach (Control c in root.Controls)
+            {
+                for (Type t = c.GetType(); t != null; t = t.BaseType)
+                {
+                    if (t == typeof(Painted)) t.GetField("Hover", bf).SetValue(c, true);
+                    if (t == typeof(HoverRow))
+                    {
+                        t.GetField("hot", bf).SetValue(c, true);
+                        c.BackColor = Theme.P.Surface2;
+                    }
+                }
+                c.Invalidate();
+                ForceHover(c);
             }
         }
 
@@ -2088,6 +2406,22 @@ namespace Hindreel
             }
         }
 
+        public static bool HasFilter(string name)
+        {
+            lock (typeof(Ffmpeg))
+            {
+                if (encoders == null) encoders = new Dictionary<string, bool>();
+                bool ok;
+                if (encoders.TryGetValue("filter:" + name, out ok)) return ok;
+                string exe = Exe;
+                if (exe == null) return false;
+                StringBuilder err = new StringBuilder();
+                ok = RunCode(exe, "-hide_banner -h filter=" + name, 10000, err) == 0 && !err.ToString().Contains("Unknown filter");
+                encoders["filter:" + name] = ok;
+                return ok;
+            }
+        }
+
         public static bool HasEncoder(string name)
         {
             lock (typeof(Ffmpeg))
@@ -2300,7 +2634,7 @@ namespace Hindreel
             if (Shift) parts.Add(L.T("keyShift"));
             if (Win) parts.Add("Win");
             parts.Add(KeyName(Key));
-            return string.Join(" + ", parts.ToArray());
+            return string.Join("\u00A0+\u00A0", parts.ToArray()).Replace(' ', '\u00A0');
         }
 
         public static string KeyName(Keys k)
@@ -2388,9 +2722,9 @@ using System.Drawing.Imaging;
 
 namespace Hindreel
 {
-    internal enum Mark { Off, Ready, Saving, Problem }
+    internal enum Mark { Off, Ready, Saving, Problem, Recording, RecPaused }
 
-    internal enum Glyphs { Play, Pause, Folder, Trash, Plus, Chevron, Mic, Speaker, Check, Edit, Keyboard, Film, Clock }
+    internal enum Glyphs { Play, Pause, Folder, Trash, Plus, Chevron, Mic, Speaker, Muted, Check, Edit, Keyboard, Film, Clock }
 
     internal static class Icons
     {
@@ -2456,7 +2790,9 @@ namespace Hindreel
                 new PointF(ex + ah * 0.45f, ey + ah * 0.6f)
             };
             using (SolidBrush br = new SolidBrush(arc)) g.FillPolygon(br, head);
-            float d = s * (mark == Mark.Saving ? 0.26f : 0.2f);
+            bool recMark = mark == Mark.Recording || mark == Mark.RecPaused;
+            float d = s * (mark == Mark.Saving ? 0.26f : recMark ? 0.3f : 0.2f);
+            if (recMark) dot = mark == Mark.Recording ? Color.FromArgb(0xE5, 0x48, 0x48) : Theme.Grey;
             using (SolidBrush br = new SolidBrush(mark == Mark.Saving ? Theme.Orange : dot))
                 g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
         }
@@ -2565,6 +2901,19 @@ namespace Hindreel
                         }
                         g.DrawArc(pen, x + s * 0.48f, y + s * 0.32f, s * 0.2f, s * 0.36f, -60, 120);
                         g.DrawArc(pen, x + s * 0.5f, y + s * 0.2f, s * 0.36f, s * 0.6f, -60, 120);
+                        break;
+                    case Glyphs.Muted:
+                        using (GraphicsPath p = new GraphicsPath())
+                        {
+                            p.AddPolygon(new[]
+                            {
+                                new PointF(x + s * 0.1f, y + s * 0.38f), new PointF(x + s * 0.26f, y + s * 0.38f), new PointF(x + s * 0.46f, y + s * 0.2f),
+                                new PointF(x + s * 0.46f, y + s * 0.8f), new PointF(x + s * 0.26f, y + s * 0.62f), new PointF(x + s * 0.1f, y + s * 0.62f)
+                            });
+                            g.DrawPath(pen, p);
+                        }
+                        g.DrawLine(pen, x + s * 0.62f, y + s * 0.38f, x + s * 0.86f, y + s * 0.62f);
+                        g.DrawLine(pen, x + s * 0.86f, y + s * 0.38f, x + s * 0.62f, y + s * 0.62f);
                         break;
                     case Glyphs.Edit:
                         using (GraphicsPath p = new GraphicsPath())
@@ -3477,14 +3826,58 @@ namespace Hindreel
             { "separate", new[] { "Separate tracks", "Pistes séparées" } },
             { "separateHint", new[] { "PC sound and voice on their own tracks, for editing", "Son du PC et voix sur leur propre piste, pour le montage" } },
             { "appSounds", new[] { "App sounds", "Sons des applis" } },
-            { "appSoundsAll", new[] { "Every app is recorded", "Toutes les applis sont enregistrées" } },
-            { "appSoundsMuted", new[] { "Not recorded: {0}", "Pas enregistrées : {0}" } },
+            { "appSoundsAll", new[] { "Every app at its normal volume", "Toutes les applis à leur volume normal" } },
+            { "appIsMuted", new[] { "{0} muted", "{0} coupé" } },
             { "appSoundsNeeds", new[] { "Needs Windows 11", "Nécessite Windows 11" } },
-            { "appSoundsText", new[] { "Turn off the apps you don't want in your clips, like music. Hindreel remembers them for the next time they open.", "Désactivez les applis que vous ne voulez pas dans vos clips, comme la musique. Hindreel s'en souvient la prochaine fois qu'elles s'ouvrent." } },
+            { "appSoundsText", new[] { "Set how loud each app is in your clips, or mute one, like your music. Hindreel remembers it for the next time the app opens.", "Réglez le volume de chaque appli dans vos clips, ou coupez-en une, comme votre musique. Hindreel s'en souvient la prochaine fois que l'appli s'ouvre." } },
             { "appSoundsEmpty", new[] { "No app has made a sound yet. Open the app and play something, then come back here.", "Aucune appli n'a encore fait de son. Ouvrez l'appli et lancez un son, puis revenez ici." } },
             { "playingNow", new[] { "Playing sound now", "Joue du son en ce moment" } },
-            { "recorded", new[] { "Recorded", "Enregistrée" } },
-            { "notRecorded", new[] { "Not recorded", "Pas enregistrée" } },
+            { "mutedLabel", new[] { "Muted", "Son coupé" } },
+            { "mute", new[] { "Mute", "Couper le son" } },
+            { "unmute", new[] { "Unmute", "Remettre le son" } },
+            { "adjust", new[] { "Adjust", "Régler" } },
+            { "capture", new[] { "Capture", "Capturer" } },
+            { "recordingName", new[] { "Recording", "Enregistrement" } },
+            { "stRecording", new[] { "Recording {0}", "Enregistrement {0}" } },
+            { "stRecPaused", new[] { "Recording paused {0}", "En pause, {0}" } },
+            { "hintRecKeys", new[] { "{0} to stop and save, {1} to pause.", "{0} pour arrêter, {1} pour la pause." } },
+            { "hintRecPausedKeys", new[] { "{1} to resume, {0} to stop and save.", "{1} pour reprendre, {0} pour arrêter." } },
+            { "hintRecStopKey", new[] { "{0} to stop and save.", "{0} pour arrêter et enregistrer." } },
+            { "hintRec", new[] { "Stop to save the video in your clip folder.", "Arrêtez pour enregistrer la vidéo dans votre dossier." } },
+            { "hintRecPaused", new[] { "Resume when you are ready.", "Reprenez quand vous êtes prêt." } },
+            { "recMeta", new[] { "{0} so far, {1}", "{0} pour l'instant, {1}" } },
+            { "freeOn", new[] { "{0} free on\u00A0{1}", "{0} libres sur\u00A0{1}" } },
+            { "record", new[] { "Record", "Filmer" } },
+            { "stop", new[] { "Stop", "Arrêter" } },
+            { "startRecording", new[] { "Start recording", "Démarrer l'enregistrement" } },
+            { "stopRecording", new[] { "Stop and save the recording", "Arrêter et enregistrer" } },
+            { "pauseRecording", new[] { "Pause the recording", "Mettre l'enregistrement en pause" } },
+            { "resumeRecording", new[] { "Resume the recording", "Reprendre l'enregistrement" } },
+            { "osdRecStarted", new[] { "Recording", "Enregistrement" } },
+            { "osdRecPaused", new[] { "Recording paused", "Enregistrement en pause" } },
+            { "osdRecResumed", new[] { "Recording resumed", "Enregistrement repris" } },
+            { "osdRecSaved", new[] { "Recording saved, {0}", "Enregistrement sauvegardé, {0}" } },
+            { "osdRecFailed", new[] { "Recording could not start", "L'enregistrement n'a pas pu démarrer" } },
+            { "osdRecStopped", new[] { "Recording stopped", "Enregistrement arrêté" } },
+            { "osdRecSpace", new[] { "Recording stopped, {0} is almost full", "Enregistrement arrêté, {0} est presque plein" } },
+            { "osdLowSpace", new[] { "Low space on {0}: {1} left", "Peu d'espace sur {0} : il reste {1}" } },
+            { "osdRecovered", new[] { "An unfinished recording was saved", "Un enregistrement inachevé a été sauvegardé" } },
+            { "errSpace", new[] { "Not enough space on\u00A0{0} ({1} free)", "Pas assez d'espace sur\u00A0{0} ({1} libres)" } },
+            { "errJoinKept", new[] { "The video could not be joined, its pieces are in your clip folder", "La vidéo n'a pas pu être assemblée, ses morceaux sont dans votre dossier" } },
+            { "action", new[] { "Action", "Action" } },
+            { "actClip", new[] { "Save a clip", "Sauver un clip" } },
+            { "actRecord", new[] { "Start or stop", "Démarrer ou arrêter" } },
+            { "actPause", new[] { "Pause", "Pause" } },
+            { "kindRecord", new[] { "Start or stop recording", "Démarrer ou arrêter l'enregistrement" } },
+            { "kindPause", new[] { "Pause or resume recording", "Mettre en pause ou reprendre" } },
+            { "badgeRec", new[] { "REC", "REC" } },            { "captureScreen", new[] { "Screen", "Écran" } },
+            { "captureWindow", new[] { "Window", "Fenêtre" } },
+            { "window", new[] { "Window", "Fenêtre" } },
+            { "windowClosed", new[] { "{0} (closed)", "{0} (fermée)" } },
+            { "windowClosedHint", new[] { "Closed, the screen is recorded until it opens", "Fermée, l'écran est enregistré en attendant" } },
+            { "windowNone", new[] { "Choose a window to record", "Choisissez une fenêtre à enregistrer" } },
+            { "noWindows", new[] { "No window open", "Aucune fenêtre ouverte" } },
+            { "windowWaiting", new[] { "{0} is closed, recording the screen", "{0} est fermée, enregistrement de l'écran" } },
             { "choose", new[] { "Choose", "Choisir" } },
             { "done", new[] { "Done", "Terminé" } },
             { "folder", new[] { "Folder", "Dossier" } },
@@ -3518,7 +3911,7 @@ namespace Hindreel
 
             { "about", new[] { "Saves what just happened on your screen. Press a shortcut and the last seconds become a clip.", "Garde ce qui vient de se passer à l'écran. Un raccourci, et les dernières secondes deviennent un clip." } },
             { "versionLabel", new[] { "Version {0}", "Version {0}" } },
-            { "createdBy", new[] { "Created by NovaFox", "Créé par NovaFox" } },
+            { "novaSub", new[] { "More apps and games on novafox.fr", "Plus d'applis et de jeux sur novafox.fr" } },
             { "ffCredit", new[] { "Records with FFmpeg, free software under the GPL.", "Enregistre avec FFmpeg, logiciel libre sous licence GPL." } },
 
             { "menuOpen", new[] { "Open Hindreel", "Ouvrir Hindreel" } },
@@ -3573,11 +3966,11 @@ namespace Hindreel
 
         public static string Size(long bytes)
         {
-            if (bytes < 1024 * 1024) return (bytes / 1024) + (Lang == "fr" ? " Ko" : " KB");
+            if (bytes < 1024 * 1024) return (bytes / 1024) + (Lang == "fr" ? "\u00A0Ko" : "\u00A0KB");
             double mb = bytes / (1024.0 * 1024.0);
             System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.GetCultureInfo(Lang == "fr" ? "fr-FR" : "en-US");
-            if (mb < 1024) return mb.ToString(mb < 10 ? "0.0" : "0", ci) + (Lang == "fr" ? " Mo" : " MB");
-            return (mb / 1024).ToString("0.0", ci) + (Lang == "fr" ? " Go" : " GB");
+            if (mb < 1024) return mb.ToString(mb < 10 ? "0.0" : "0", ci) + (Lang == "fr" ? "\u00A0Mo" : "\u00A0MB");
+            return (mb / 1024).ToString("0.0", ci) + (Lang == "fr" ? "\u00A0Go" : "\u00A0GB");
         }
 
         public static string Last(double seconds)
@@ -3750,8 +4143,10 @@ namespace Hindreel
 
         private string Meta()
         {
+            if (app.Recording) return L.F("recMeta", L.Size(app.RecBytes), app.SpaceText());
             if (app.State != RecState.Running) return "";
             if (app.Preview) return L.F("memory", L.Duration(app.Cfg.BufferSeconds), L.Size(Estimate(app.Cfg, null)));
+            if (app.Cfg.WindowMode && app.Rec.WindowMissing) return app.Cfg.WindowExe == "" ? L.T("windowNone") : L.F("windowWaiting", app.Cfg.WindowName);
             double secs = Math.Min(app.Rec.BufferedSeconds, app.Cfg.BufferSeconds);
             return L.F("memory", L.Duration(secs), L.Size(app.Rec.MemoryBytes));
         }
@@ -3759,7 +4154,7 @@ namespace Hindreel
         private string Signature()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang);
+            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang).Append(app.Recording).Append(app.RecPaused).Append(app.Saving);
             return sb.ToString();
         }
 
@@ -3903,14 +4298,27 @@ namespace Hindreel
             dot = new StatusDot(sc, 64, app.CurrentMark);
             dot.Location = new Point(D(22), (status.Height - dot.Height) / 2);
             status.Controls.Add(dot);
-            PillButton pause = null;
-            if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
+            List<PillButton> acts = new List<PillButton>();
+            bool recording = app.Recording;
+            if (recording)
             {
-                pause = new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36);
-                pause.Location = new Point(cw - D(22) - pause.Width, (status.Height - pause.Height) / 2);
-                status.Controls.Add(pause);
+                acts.Add(new PillButton(sc, L.T(app.RecPaused ? "resume" : "pause"), false, delegate { app.ToggleRecordingPause(); }, 36));
+                acts.Add(new PillButton(sc, L.T("stop"), true, delegate { app.StopRecording(null); }, 36));
             }
-            int textRight = (pause != null ? pause.Left : cw) - D(18);
+            else if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
+            {
+                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T("record"), false, delegate { app.StartRecording(); }, 36));
+                acts.Add(new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36));
+            }
+            int ax = cw - D(22);
+            for (int i = acts.Count - 1; i >= 0; i--)
+            {
+                ax -= acts[i].Width;
+                acts[i].Left = ax;
+                ax -= D(8);
+                status.Controls.Add(acts[i]);
+            }
+            int textRight = (acts.Count > 0 ? acts[0].Left : cw) - D(18);
             int tx = dot.Right + D(18);
             statusTitle = Ui.Text(app.StatusTitle(), Fonts.Head(19f * sc), p.Text, p.Surface);
             statusHint = Ui.Text(app.StatusHint(), Fonts.Body(13.5f * sc), p.Text, p.Surface);
@@ -3922,13 +4330,17 @@ namespace Hindreel
                 l.AutoSize = false;
                 l.Size = new Size(tw, TextRenderer.MeasureText(l.Text.Length > 0 ? l.Text : " ", l.Font, new Size(tw, 0), TextFormatFlags.WordBreak).Height + D(2));
             }
-            int block = statusTitle.Height + D(4) + statusHint.Height + (st == RecState.Running ? D(4) + statusMeta.Height : 0);
+            bool showMeta = statusMeta.Text.Length > 0;
+            int block = statusTitle.Height + D(4) + statusHint.Height + (showMeta ? D(4) + statusMeta.Height : 0);
+            status.Height = Math.Max(D(120), block + D(40));
+            dot.Top = (status.Height - dot.Height) / 2;
+            foreach (PillButton a in acts) a.Top = (status.Height - a.Height) / 2;
             statusTitle.Location = new Point(tx - D(1), (status.Height - block) / 2);
             statusHint.Location = new Point(tx, statusTitle.Bottom + D(4));
             statusMeta.Location = new Point(tx, statusHint.Bottom + D(4));
             status.Controls.Add(statusTitle);
             status.Controls.Add(statusHint);
-            if (st == RecState.Running) status.Controls.Add(statusMeta);
+            if (showMeta) status.Controls.Add(statusMeta);
             content.Controls.Add(status);
 
             int top = status.Bottom + D(16);
@@ -4013,7 +4425,7 @@ namespace Hindreel
         {
             Shortcut best = null;
             foreach (Shortcut s in app.Cfg.Shortcuts)
-                if (s.On && !s.Keys.IsEmpty && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
+                if (s.On && s.IsClip && !s.Keys.IsEmpty && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
             return best;
         }
 
@@ -4161,34 +4573,55 @@ namespace Hindreel
             Card card = new Card(sc);
             card.Bounds = new Rectangle(pad, head.Bottom + D(16), cw, D(250));
             content.Controls.Add(card);
-            Label lt = Ui.Text(L.T("length"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
-            lt.Location = new Point(D(20), D(20));
-            card.Controls.Add(lt);
-            string[] labels = new string[Presets.Length];
-            int sel = -1;
-            for (int i = 0; i < Presets.Length; i++)
+            Label at = Ui.Text(L.T("action"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
+            string[] kinds = { "clip", "record", "pause" };
+            Segmented kind = new Segmented(sc, new[] { L.T("actClip"), L.T("actRecord"), L.T("actPause") }, Math.Max(0, Array.IndexOf(kinds, editing.Kind)));
+            kind.Location = new Point(cw - D(20) - kind.Width, D(16));
+            at.Location = new Point(D(20), kind.Top + (kind.Height - at.PreferredHeight) / 2);
+            card.Controls.Add(at);
+            card.Controls.Add(kind);
+            kind.Changed += delegate
             {
-                labels[i] = L.Duration(Presets[i]);
-                if (Presets[i] == editing.Seconds) sel = i;
-            }
-            editPresets = new Segmented(sc, labels, sel);
-            editPresets.Location = new Point(D(20), lt.Bottom + D(12));
-            card.Controls.Add(editPresets);
-            editSeconds = new TextField(sc, editing.Seconds.ToString(), D(92));
-            editSeconds.Digits = true;
-            editSeconds.Location = new Point(cw - D(20) - editSeconds.Width, editPresets.Top - 1);
-            card.Controls.Add(editSeconds);
-            Label secs = Ui.Text(L.T("seconds"), Fonts.Body(12.5f * sc), p.Muted, p.Surface);
-            secs.Location = new Point(editSeconds.Left + D(2), lt.Top + (lt.PreferredHeight - secs.PreferredHeight) / 2);
-            card.Controls.Add(secs);
-            if (editPresets.Right > editSeconds.Left - D(12)) editSeconds.Top = editPresets.Bottom + D(10);
-            editPresets.Changed += delegate
-            {
-                editSeconds.Value = Presets[editPresets.SelectedIndex].ToString();
+                int v;
+                if (editSeconds != null && int.TryParse(editSeconds.Value, out v) && v >= 1 && v <= Settings.MaxSeconds) editing.Seconds = v;
+                if (editKeys != null) editing.Keys = editKeys.Value;
+                editing.Kind = kinds[kind.SelectedIndex];
+                Rebuild();
             };
-            card.Dividers.Add(Math.Max(editPresets.Bottom, editSeconds.Bottom) + D(20));
-
+            card.Dividers.Add(kind.Bottom + D(16));
+            editSeconds = null;
+            editPresets = null;
             int ky = card.Dividers[0] + D(20);
+            if (editing.IsClip)
+            {
+                Label lt = Ui.Text(L.T("length"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
+                lt.Location = new Point(D(20), card.Dividers[0] + D(20));
+                card.Controls.Add(lt);
+                string[] labels = new string[Presets.Length];
+                int sel = -1;
+                for (int i = 0; i < Presets.Length; i++)
+                {
+                    labels[i] = L.Duration(Presets[i]);
+                    if (Presets[i] == editing.Seconds) sel = i;
+                }
+                editPresets = new Segmented(sc, labels, sel);
+                editPresets.Location = new Point(D(20), lt.Bottom + D(12));
+                card.Controls.Add(editPresets);
+                editSeconds = new TextField(sc, editing.Seconds.ToString(), D(92));
+                editSeconds.Digits = true;
+                editSeconds.Location = new Point(cw - D(20) - editSeconds.Width, editPresets.Top - 1);
+                card.Controls.Add(editSeconds);
+                Label secs = Ui.Text(L.T("seconds"), Fonts.Body(12.5f * sc), p.Muted, p.Surface);
+                secs.Location = new Point(editSeconds.Left + D(2), lt.Top + (lt.PreferredHeight - secs.PreferredHeight) / 2);
+                card.Controls.Add(secs);
+                if (editPresets.Right > editSeconds.Left - D(12)) editSeconds.Top = editPresets.Bottom + D(10);
+                editPresets.Changed += delegate
+                {
+                    editSeconds.Value = Presets[editPresets.SelectedIndex].ToString();
+                };
+                card.Dividers.Add(Math.Max(editPresets.Bottom, editSeconds.Bottom) + D(20));
+                ky = card.Dividers[1] + D(20);
+            }
             Label kt = Ui.Text(L.T("keys"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
             kt.Location = new Point(D(20), ky);
             card.Controls.Add(kt);
@@ -4230,8 +4663,8 @@ namespace Hindreel
 
         private void SaveEdit()
         {
-            int secs;
-            if (!int.TryParse(editSeconds.Value, out secs) || secs < 1 || secs > Settings.MaxSeconds)
+            int secs = editing.Seconds;
+            if (editing.IsClip && (!int.TryParse(editSeconds.Value, out secs) || secs < 1 || secs > Settings.MaxSeconds))
             {
                 editError.Text = L.T("lengthRange");
                 return;
@@ -4248,7 +4681,7 @@ namespace Hindreel
             editing.Keys = k;
             if (editIndex >= 0) app.Cfg.Shortcuts[editIndex] = editing;
             else app.Cfg.Shortcuts.Add(editing);
-            app.Cfg.Shortcuts.Sort(delegate(Shortcut a, Shortcut b) { return a.Seconds.CompareTo(b.Seconds); });
+            app.Cfg.Shortcuts.Sort(delegate(Shortcut a, Shortcut b) { return a.Order.CompareTo(b.Order); });
             Changed(true);
             Go(PageShortcuts);
         }
@@ -4289,7 +4722,7 @@ namespace Hindreel
         {
             Settings c = app.Cfg;
             if (screens == null) screens = Screens.List();
-            int[] hs = { D(64), D(64), D(64), D(64), D(70), D(64) };
+            int[] hs = { D(64), D(70), D(64), D(64), D(64), D(70), D(64) };
             Card card = Rows(top, hs);
             string[] scr = new string[Math.Max(1, screens.Count)];
             int si = 0;
@@ -4308,16 +4741,59 @@ namespace Hindreel
                 CaptureCard();
                 Rebuild();
             };
-            Row(card, 0, hs[0], L.T("screen"), null, screen, Color.Empty);
-            Row(card, Offset(hs, 1), hs[1], L.T("fps"), null, Seg(new[] { "30", "60" }, c.Fps == 30 ? 0 : 1, delegate(int i) { c.Fps = i == 0 ? 30 : 60; CaptureCard(); Rebuild(); }), Color.Empty);
+            string[] modes = { "screen", "window" };
+            Row(card, 0, hs[0], L.T("capture"), null, Seg(new[] { L.T("captureScreen"), L.T("captureWindow") }, c.WindowMode ? 1 : 0, delegate(int i)
+            {
+                c.CaptureMode = modes[i];
+                if (c.WindowMode && string.IsNullOrEmpty(c.WindowExe))
+                {
+                    WinInfo big = null;
+                    foreach (WinInfo wi in AppWindows.List())
+                        if (!wi.Minimized && (big == null || (long)wi.Width * wi.Height > (long)big.Width * big.Height)) big = wi;
+                    if (big != null) { c.WindowExe = big.Exe; c.WindowName = big.Name; }
+                }
+                CaptureCard();
+                Rebuild();
+            }), Color.Empty);
+            if (!c.WindowMode) Row(card, Offset(hs, 1), hs[1], L.T("screen"), null, screen, Color.Empty);
+            else
+            {
+                screen.Dispose();
+                List<WinInfo> wins = AppWindows.List();
+                List<string> labels = new List<string>();
+                List<WinInfo> map = new List<WinInfo>();
+                bool open = false;
+                foreach (WinInfo wi in wins) if (AppAudio.Key(wi.Exe) == AppAudio.Key(c.WindowExe)) open = true;
+                if (!open && c.WindowExe != "") { labels.Add(L.F("windowClosed", c.WindowName)); map.Add(null); }
+                int ws = 0;
+                foreach (WinInfo wi in wins)
+                {
+                    if (AppAudio.Key(wi.Exe) == AppAudio.Key(c.WindowExe)) ws = labels.Count;
+                    labels.Add(wi.Name);
+                    map.Add(wi);
+                }
+                if (labels.Count == 0) { labels.Add(L.T("noWindows")); map.Add(null); }
+                Choice wc = new Choice(sc, labels.ToArray(), ws, D(250));
+                wc.Changed += delegate
+                {
+                    WinInfo wi = map[wc.SelectedIndex];
+                    if (wi == null) return;
+                    c.WindowExe = wi.Exe;
+                    c.WindowName = wi.Name;
+                    CaptureCard();
+                    Rebuild();
+                };
+                Row(card, Offset(hs, 1), hs[1], L.T("window"), c.WindowExe == "" ? L.T("windowNone") : !open ? L.T("windowClosedHint") : null, wc, Color.Empty);
+            }
+            Row(card, Offset(hs, 2), hs[2], L.T("fps"), null, Seg(new[] { "30", "60" }, c.Fps == 30 ? 0 : 1, delegate(int i) { c.Fps = i == 0 ? 30 : 60; CaptureCard(); Rebuild(); }), Color.Empty);
             string[] q = { "low", "medium", "high", "max" };
-            Row(card, Offset(hs, 2), hs[2], L.T("quality"), null, Seg(new[] { L.T("qLow"), L.T("qMedium"), L.T("qHigh"), L.T("qMax") }, Array.IndexOf(q, c.Quality), delegate(int i) { c.Quality = q[i]; CaptureCard(); Rebuild(); }), Color.Empty);
+            Row(card, Offset(hs, 3), hs[3], L.T("quality"), null, Seg(new[] { L.T("qLow"), L.T("qMedium"), L.T("qHigh"), L.T("qMax") }, Array.IndexOf(q, c.Quality), delegate(int i) { c.Quality = q[i]; CaptureCard(); Rebuild(); }), Color.Empty);
             string[] r = { "native", "1080", "720" };
-            Row(card, Offset(hs, 3), hs[3], L.T("resolution"), null, Seg(new[] { L.T("resNative"), "1080p", "720p" }, Array.IndexOf(r, c.Resolution), delegate(int i) { c.Resolution = r[i]; CaptureCard(); Rebuild(); }), Color.Empty);
+            Row(card, Offset(hs, 4), hs[4], L.T("resolution"), null, Seg(new[] { L.T("resNative"), "1080p", "720p" }, Array.IndexOf(r, c.Resolution), delegate(int i) { c.Resolution = r[i]; CaptureCard(); Rebuild(); }), Color.Empty);
             string[] e = { "auto", "gpu", "cpu" };
             string now = app.State == RecState.Running ? L.F("encHint", app.Rec.EncoderName == "cpu" ? L.T("encoderCpu") : L.T("encoderGpu")) : null;
-            Row(card, Offset(hs, 4), hs[4], L.T("encoder"), now, Seg(new[] { L.T("encAuto"), L.T("encoderGpu"), L.T("encoderCpu") }, Array.IndexOf(e, c.Encoder), delegate(int i) { c.Encoder = e[i]; CaptureCard(); }), Color.Empty);
-            Row(card, Offset(hs, 5), hs[5], L.T("cursor"), null, Tog(c.Cursor, delegate(bool v) { c.Cursor = v; CaptureCard(); }), Color.Empty);
+            Row(card, Offset(hs, 5), hs[5], L.T("encoder"), now, Seg(new[] { L.T("encAuto"), L.T("encoderGpu"), L.T("encoderCpu") }, Array.IndexOf(e, c.Encoder), delegate(int i) { c.Encoder = e[i]; CaptureCard(); }), Color.Empty);
+            Row(card, Offset(hs, 6), hs[6], L.T("cursor"), null, Tog(c.Cursor, delegate(bool v) { c.Cursor = v; CaptureCard(); }), Color.Empty);
 
             long bytes = Estimate(c, cur);
             Label foot = Ui.Text(L.F("memoryUse", L.Size(bytes), L.Duration(c.BufferSeconds)) + (c.Resolution != "native" ? "  " + L.T("resHint") : ""), Fonts.Body(13f * sc), Theme.P.Muted, Theme.P.Bg);
@@ -4347,7 +4823,7 @@ namespace Hindreel
             Row(card, 0, hs[0], L.T("systemAudio"), L.T("systemAudioHint"), Tog(c.SystemAudio, delegate(bool v) { c.SystemAudio = v; CaptureCard(); Rebuild(); }), Color.Empty);
             Row(card, Offset(hs, 1), hs[1], L.T("device"), null, DeviceChoice(renderDevices, c.SystemDevice, c.SystemAudio, delegate(string id) { c.SystemDevice = id; CaptureCard(); }), Color.Empty);
             Row(card, Offset(hs, 2), hs[2], L.T("systemVolume"), null, Volume(c.SystemGain, 200, c.SystemAudio, delegate(int v) { c.SystemGain = v; }), Color.Empty);
-            PillButton apps = new PillButton(sc, L.T("choose"), false, delegate { AppSounds.Show(this, sc, app); Rebuild(); }, 34);
+            PillButton apps = new PillButton(sc, L.T("adjust"), false, delegate { AppSounds.Show(this, sc, app); Rebuild(); }, 34);
             apps.Enabled = c.SystemAudio && AppAudio.Supported;
             Row(card, Offset(hs, 3), hs[3], L.T("appSounds"), AppSounds.Hint(c), apps, Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("mic"), L.T("micHint"), Tog(c.Mic, delegate(bool v) { c.Mic = v; CaptureCard(); Rebuild(); }), Color.Empty);
@@ -4402,6 +4878,12 @@ namespace Hindreel
             Row(card, Offset(hs, 2), hs[2], L.T("nameAfterApp"), L.T("nameAfterAppHint"), Tog(c.NameAfterApp, delegate(bool v) { c.NameAfterApp = v; c.Save(); }), Color.Empty);
             Row(card, Offset(hs, 3), hs[3], L.T("sound"), null, Tog(c.Sound, delegate(bool v) { c.Sound = v; c.Save(); if (v) Chime.Play(true); }), Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("message"), null, Tog(c.Message, delegate(bool v) { c.Message = v; c.Save(); }), Color.Empty);
+            string free = app.SpaceText();
+            if (free.Length == 0) return;
+            Label foot = Ui.Text(L.Cap(free), Fonts.Body(13f * sc), Theme.P.Muted, Theme.P.Bg);
+            foot.MaximumSize = new Size(Cw - D(4), 0);
+            foot.Location = new Point(Pad + D(2), card.Bottom + D(14));
+            content.Controls.Add(foot);
         }
 
         private void PickClipFolder()
@@ -4490,8 +4972,9 @@ namespace Hindreel
             Label ff = Ui.Centered(L.T("ffCredit"), Fonts.Body(13f * sc), p.Muted, p.Bg, w - D(120), about.Bottom + D(26));
             ff.Left = D(60);
             content.Controls.Add(ff);
-            Label by = Ui.Centered(L.T("createdBy"), Fonts.Strong(13.5f * sc), p.Muted, p.Bg, w, content.Height - D(54));
-            content.Controls.Add(by);
+            NovaLink nova = new NovaLink(sc, "NovaFox", L.T("novaSub"));
+            nova.Location = new Point((w - nova.Width) / 2, content.Height - D(28) - nova.Height);
+            content.Controls.Add(nova);
         }
 
         protected override void Dispose(bool disposing)
@@ -4616,17 +5099,36 @@ namespace Hindreel
             if (divider && !Hot)
                 using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
-            string badge = L.Duration(s.Seconds);
             Font bf = Fonts.Head(15f * Sc);
             RectangleF b = new RectangleF(D(14), (Height - D(40)) / 2f, D(76), D(40));
             using (GraphicsPath path = Icons.Rounded(b, 10 * Sc))
             using (SolidBrush br = new SolidBrush(s.On ? p.OrangeSoft : p.HoverFill))
                 g.FillPath(br, path);
-            TextRenderer.DrawText(g, badge, bf, Rectangle.Round(b), s.On ? p.Text : p.Faint,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            Color bc = s.On ? p.Text : p.Faint;
+            if (s.IsClip)
+                TextRenderer.DrawText(g, L.Duration(s.Seconds), bf, Rectangle.Round(b), bc,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            else if (s.Kind == "record")
+            {
+                Font rf = Fonts.Head(13f * Sc);
+                Size ts = TextRenderer.MeasureText(g, L.T("badgeRec"), rf, Size.Empty, TextFormatFlags.NoPadding);
+                float dd = D(10), gap = D(6), total = dd + gap + ts.Width;
+                float x0 = b.X + (b.Width - total) / 2f;
+                using (SolidBrush rb = new SolidBrush(s.On ? Color.FromArgb(0xE5, 0x48, 0x48) : p.Faint))
+                    g.FillEllipse(rb, x0, b.Y + (b.Height - dd) / 2f, dd, dd);
+                TextRenderer.DrawText(g, L.T("badgeRec"), rf, new Point((int)(x0 + dd + gap), (int)(b.Y + (b.Height - ts.Height) / 2f)), bc, TextFormatFlags.NoPadding);
+            }
+            else
+                using (SolidBrush pb = new SolidBrush(bc))
+                {
+                    float bw = D(5), bh = D(16), cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
+                    using (GraphicsPath l = Icons.Rounded(new RectangleF(cx - bw - D(2.5f), cy - bh / 2f, bw, bh), 2 * Sc)) g.FillPath(pb, l);
+                    using (GraphicsPath r = Icons.Rounded(new RectangleF(cx + D(2.5f), cy - bh / 2f, bw, bh), 2 * Sc)) g.FillPath(pb, r);
+                }
             int tx = (int)b.Right + D(16);
             int tw = Math.Max(D(40), (TextRight > 0 ? TextRight : Width) - tx);
-            TextRenderer.DrawText(g, L.Cap(L.F("saveLastN", L.Last(s.Seconds))), Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(14), tw, D(22)), s.On ? p.Text : p.Muted,
+            string title = s.IsClip ? L.Cap(L.F("saveLastN", L.Last(s.Seconds))) : L.T(s.Kind == "record" ? "kindRecord" : "kindPause");
+            TextRenderer.DrawText(g, title, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(14), tw, D(22)), s.On ? p.Text : p.Muted,
                 TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
             string keys = s.Keys.IsEmpty ? L.T("noKey") : s.Keys.Display();
             Color kc = p.Muted;
@@ -4678,6 +5180,9 @@ namespace Hindreel
 
     internal static class Native
     {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetDiskFreeSpaceEx(string dir, out ulong available, out ulong total, out ulong free);
+
         public const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_NOREPEAT = 0x4000;
         public const int WM_HOTKEY = 0x312, WM_NCLBUTTONDOWN = 0xA1, HTCAPTION = 2, WM_DPICHANGED = 0x2E0;
 
@@ -5045,7 +5550,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Hindreel")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace Hindreel
 {
@@ -5426,10 +5931,10 @@ namespace Hindreel
             if (m != null) m.Gain = mic / 100f;
         }
 
-        public void SetMuted(string[] exes)
+        public void SetAppGains(Dictionary<string, float> gains)
         {
             AudioSource s = sysAudio;
-            if (s != null) s.Muted = exes;
+            if (s != null) s.SetGains(gains);
         }
 
         public float SystemLevel { get { AudioSource a = sysAudio; return a == null ? 0 : a.Level; } }
@@ -5527,9 +6032,30 @@ namespace Hindreel
             }
             string key = plans[0].Key;
             int level = levelKey == key && levelOk >= 0 ? Math.Min(levelOk, plans.Count - 1) : 0;
+            if (cfg.WindowMode) Watch(cfg, gen);
             while (!stopping && gen == generation)
             {
+                if (cfg.WindowMode)
+                {
+                    if (replanWin || AppWindows.Spot(AppWindows.Find(cfg.WindowExe)) != plans[0].Spot)
+                    {
+                        bool forced = replanWin;
+                        replanWin = false;
+                        switching = false;
+                        try
+                        {
+                            List<Plan> fresh = MakePlans(cfg);
+                            if (fresh.Count > 0) { plans = fresh; key = plans[0].Key; level = !forced && levelKey == key && levelOk >= 0 ? Math.Min(levelOk, plans.Count - 1) : 0; }
+                        }
+                        catch (Exception ex) { Log.Warn("Plan: " + ex.Message); }
+                        Raise();
+                    }
+                }
                 Plan plan = plans[level];
+                activeSpot = plan.Spot;
+                activeGfx = plan.Gfx;
+                activeHwnd = plan.Hwnd;
+                lastData = Environment.TickCount;
                 bool produced;
                 int code = RunOnce(cfg, plan, gen, out produced);
                 if (stopping || gen != generation) return;
@@ -5538,6 +6064,7 @@ namespace Hindreel
                     levelOk = level;
                     levelKey = key;
                     failures = 0;
+                    if (switching) { switching = false; continue; }
                     Log.Warn("FFmpeg stopped (" + code + "), restarting: " + LastError());
                     SetState(RecState.Starting, null);
                     Sleep(1500, gen);
@@ -5557,6 +6084,44 @@ namespace Hindreel
                 level = 0;
                 SetState(RecState.Starting, null);
             }
+        }
+
+        private void Watch(Settings cfg, int gen)
+        {
+            Thread t = new Thread(delegate()
+            {
+                string last = null;
+                int tick = 0;
+                while (!stopping && gen == generation)
+                {
+                    Sleep(200, gen);
+                    if (stopping || gen != generation || !cfg.WindowMode) return;
+                    if (activeGfx)
+                    {
+                        AppWindows.Nudge(new IntPtr(activeHwnd));
+                        if (Environment.TickCount - Interlocked.Read(ref lastData) > 5000)
+                        {
+                            lock (gfxBad) gfxBad.Add(activeHwnd);
+                            Log.Warn("Window " + cfg.WindowExe + " sends no frames, recording its area of the screen instead");
+                            switching = true;
+                            replanWin = true;
+                            lastData = Environment.TickCount;
+                            KillProcess();
+                            continue;
+                        }
+                    }
+                    if (++tick % 5 != 0) continue;
+                    string now = AppWindows.Spot(AppWindows.Find(cfg.WindowExe));
+                    if (now == activeSpot || now != last) { last = now; continue; }
+                    last = null;
+                    switching = true;
+                    Log.Info(now == "" ? "Window " + cfg.WindowExe + " closed or minimized, recording the screen" : "Window " + cfg.WindowExe + " moved or opened");
+                    KillProcess();
+                }
+            });
+            t.IsBackground = true;
+            t.Name = "Window watch";
+            t.Start();
         }
 
         private void Sleep(int ms, int gen)
@@ -5584,7 +6149,61 @@ namespace Hindreel
         private sealed class Plan
         {
             public string Name, Key, Args, Encoder;
+            public string Spot = "";
+            public long Hwnd;
+            public bool Gfx;
         }
+
+        public volatile bool WindowMissing;
+        private volatile string activeSpot = "";
+        private volatile bool switching;
+        private volatile bool activeGfx, replanWin;
+        private Recording rec;
+
+        public Recording Rec { get { return rec; } }
+
+        public string StartRecording(string folder, string format, string app)
+        {
+            lock (gate)
+            {
+                if (rec != null) return null;
+                long free = Space.Free(folder);
+                if (free >= 0 && free < Space.StartNeeds) return Space.Message(folder);
+                try { rec = new Recording(folder, format, app); }
+                catch (Exception ex)
+                {
+                    Log.Error("Recording start: " + ex.Message);
+                    return Space.IsFull(ex) ? Space.Message(folder) : ex.Message;
+                }
+            }
+            Log.Info("Recording started in " + folder);
+            Raise();
+            return null;
+        }
+
+        public void PauseRecording(bool on)
+        {
+            lock (gate) { if (rec == null) return; rec.SetPaused(on); }
+            Log.Info(on ? "Recording paused" : "Recording resumed");
+            Raise();
+        }
+
+        public ClipResult StopRecording()
+        {
+            Recording r;
+            lock (gate)
+            {
+                r = rec;
+                rec = null;
+                if (r != null) r.Close();
+            }
+            Raise();
+            if (r == null) return null;
+            Log.Info("Recording stopped after " + r.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
+            return r.Finish();
+        }
+        private long activeHwnd, lastData;
+        private readonly HashSet<long> gfxBad = new HashSet<long>();
 
         private List<Plan> MakePlans(Settings cfg)
         {
@@ -5614,21 +6233,80 @@ namespace Hindreel
             string src = "ddagrab=output_idx=" + scr.Output + ":framerate=" + fps + ":draw_mouse=" + (cfg.Cursor ? 1 : 0);
             string device = "-init_hw_device d3d11va=cb:" + scr.Adapter + " -filter_hw_device cb ";
             string key = scr.Device + "|" + w + "x" + h + "|" + fps + "|" + cfg.Encoder + "|" + cfg.Quality;
-
-            foreach (string e in encs)
-                if (!scale && e != "intel")
-                    plans.Add(MakePlan(e + " direct", key, device, src, EncoderArgs(e, kbps, fps), e));
-            foreach (string e in encs)
+            string spot = "";
+            string gfx = null;
+            long hw = 0;
+            WindowMissing = false;
+            if (cfg.WindowMode)
             {
-                string down = src + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=nv12";
-                plans.Add(MakePlan(e + " copy", key, device, down, EncoderArgs(e, kbps, fps), e));
+                WinInfo win = AppWindows.Find(cfg.WindowExe);
+                ScreenInfo on = null;
+                RECT cut = new RECT();
+                if (win != null && !win.Minimized)
+                {
+                    long bestArea = 0;
+                    foreach (ScreenInfo si in Screens.List())
+                    {
+                        int l = Math.Max(si.Bounds.Left, win.Rect.Left), t = Math.Max(si.Bounds.Top, win.Rect.Top);
+                        int r = Math.Min(si.Bounds.Right, win.Rect.Right), b = Math.Min(si.Bounds.Bottom, win.Rect.Bottom);
+                        long area = r > l && b > t ? (long)(r - l) * (b - t) : 0;
+                        if (area > bestArea) { bestArea = area; on = si; cut.Left = l; cut.Top = t; cut.Right = r; cut.Bottom = b; }
+                    }
+                }
+                if (on == null || cut.Width < 64 || cut.Height < 64) WindowMissing = true;
+                else
+                {
+                    spot = AppWindows.Spot(win);
+                    hw = win.Hwnd.ToInt64();
+                    bool bad;
+                    lock (gfxBad) bad = gfxBad.Contains(hw);
+                    if (!bad && Ffmpeg.HasFilter("gfxcapture"))
+                        gfx = "gfxcapture=hwnd=" + hw + ":max_framerate=" + fps + ":capture_cursor=" + (cfg.Cursor ? 1 : 0) + ":width=-2:height=-2:resize_mode=scale_aspect,fps=" + fps;
+                    scr = on;
+                    w = Math.Max(2, cut.Width / 2 * 2);
+                    h = Math.Max(2, cut.Height / 2 * 2);
+                    scale = target > 0 && h > target;
+                    if (scale)
+                    {
+                        w = Math.Max(2, (int)Math.Round(w * (double)target / h / 2) * 2);
+                        h = target;
+                    }
+                    factor = Math.Pow((double)w * h * fps / (1920.0 * 1080 * 60), 0.75);
+                    kbps = (int)Math.Max(1500, Math.Round(baseRate * 1000 * Math.Max(0.3, factor)));
+                    int cw = Math.Max(2, cut.Width / 2 * 2), ch = Math.Max(2, cut.Height / 2 * 2);
+                    src = "ddagrab=output_idx=" + on.Output + ":framerate=" + fps + ":draw_mouse=" + (cfg.Cursor ? 1 : 0) +
+                        ":offset_x=" + (cut.Left - on.Bounds.Left) + ":offset_y=" + (cut.Top - on.Bounds.Top) + ":video_size=" + cw + "x" + ch;
+                    device = "-init_hw_device d3d11va=cb:" + on.Adapter + " -filter_hw_device cb ";
+                    key = "window|" + AppAudio.Key(cfg.WindowExe) + "|" + on.Device + "|" + cut.Left + "," + cut.Top + "|" + w + "x" + h + "|" + fps + "|" + cfg.Encoder + "|" + cfg.Quality;
+                    Log.Info("Capturing window " + cfg.WindowExe + " at " + cut.Left + "," + cut.Top + " (" + cw + " x " + ch + ") on " + on.Device);
+                }
             }
-            if (cfg.Encoder != "gpu" || encs.Count == 0)
+
+            List<string> sources = new List<string>();
+            if (gfx != null) sources.Add(gfx);
+            sources.Add(src);
+            foreach (string s in sources)
             {
-                string cpu = src + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=yuv420p";
-                plans.Add(MakePlan("cpu", key, device, cpu, EncoderArgs("cpu", kbps, fps), "cpu"));
+                bool isGfx = s == gfx;
+                string tag = isGfx ? "window " : cfg.WindowMode && spot != "" ? "area " : "";
+                int first = plans.Count;
+                foreach (string e in encs)
+                    if (!scale && e != "intel")
+                        plans.Add(MakePlan(tag + e + " direct", key, device, s, EncoderArgs(e, kbps, fps), e));
+                foreach (string e in encs)
+                {
+                    string down = s + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=nv12";
+                    plans.Add(MakePlan(tag + e + " copy", key, device, down, EncoderArgs(e, kbps, fps), e));
+                }
+                if (cfg.Encoder != "gpu" || encs.Count == 0)
+                {
+                    string cpu = s + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=yuv420p";
+                    plans.Add(MakePlan(tag + "cpu", key, device, cpu, EncoderArgs("cpu", kbps, fps), "cpu"));
+                }
+                for (int i = first; i < plans.Count; i++) plans[i].Gfx = isGfx;
             }
             Detail = w + " x " + h + ", " + fps + " fps, " + (kbps / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbit/s";
+            foreach (Plan pl in plans) { pl.Spot = spot; pl.Hwnd = hw; }
             return plans;
         }
 
@@ -5673,7 +6351,7 @@ namespace Hindreel
             if (cfg.SystemAudio)
             {
                 sysAudio = new AudioSource("system", AudioDevices.Render, cfg.SystemDevice, cfg.SystemGain / 100f);
-                sysAudio.Muted = cfg.MutedExes;
+                sysAudio.SetGains(cfg.AppGains);
                 a.Append("-f f32le -ar 48000 -ac 2 -i \"").Append(sysAudio.PipePath).Append("\" ");
                 inputs++;
             }
@@ -5748,6 +6426,7 @@ namespace Hindreel
                 {
                     int n = stdout.Read(buf, have, buf.Length - have);
                     if (n <= 0) break;
+                    lastData = Environment.TickCount;
                     have += n;
                     int used = Parse(buf, have, mySession);
                     if (used < have) Buffer.BlockCopy(buf, used, buf, 0, have - used);
@@ -5834,6 +6513,13 @@ namespace Hindreel
                             current.Append(buf, i, 188);
                             bytesHeld += (current.Blocks.Count - before) * (long)Chunk.BlockSize;
                         }
+                        if (rec != null)
+                        {
+                            byte[] pat, pmt;
+                            headers.TryGetValue(mySession * 2, out pat);
+                            headers.TryGetValue(mySession * 2 + 1, out pmt);
+                            rec.Packet(buf, i, key, mySession, pat, pmt);
+                        }
                     }
                 }
                 i += 188;
@@ -5881,6 +6567,23 @@ namespace Hindreel
             }
             r.Seconds = Math.Min(seconds, (now - pick[0].Key.Time) / 1000.0);
             string tmpDir = Path.Combine(Program.DataDir, "tmp");
+            long need = 0;
+            foreach (KeyValuePair<Chunk, int> kv in pick) need += kv.Value;
+            need += 64L * 1024 * 1024;
+            bool same = Space.SameDrive(tmpDir, folder);
+            long tmpFree = Space.Free(Program.DataDir), outFree = Space.Free(folder);
+            if (same ? (tmpFree >= 0 && tmpFree < need * 2) : (tmpFree >= 0 && tmpFree < need))
+            {
+                r.Error = Space.Message(Program.DataDir);
+                Log.Warn("Clip not saved, low space on " + Space.Drive(Program.DataDir));
+                return r;
+            }
+            if (!same && outFree >= 0 && outFree < need)
+            {
+                r.Error = Space.Message(folder);
+                Log.Warn("Clip not saved, low space on " + Space.Drive(folder));
+                return r;
+            }
             Directory.CreateDirectory(tmpDir);
             List<string> parts = new List<string>();
             try
@@ -5931,7 +6634,9 @@ namespace Hindreel
                 if (code != 0 || !File.Exists(path))
                 {
                     Log.Error("Save failed (" + code + "): " + err.ToString().Trim());
-                    r.Error = L.T("errSave");
+                    try { if (File.Exists(path)) File.Delete(path); } catch { }
+                    string e = err.ToString();
+                    r.Error = e.IndexOf("No space left", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("not enough space", StringComparison.OrdinalIgnoreCase) >= 0 ? Space.Message(folder) : L.T("errSave");
                     return r;
                 }
                 r.Path = path;
@@ -5943,7 +6648,7 @@ namespace Hindreel
             catch (Exception ex)
             {
                 Log.Error("Save: " + ex);
-                r.Error = ex.Message;
+                r.Error = Space.IsFull(ex) ? Space.Message(Program.DataDir) : ex.Message;
                 return r;
             }
             finally
@@ -5987,6 +6692,265 @@ namespace Hindreel
                     if (!k.Contains(Path.GetFileName(f))) File.Delete(f);
             }
             catch { }
+        }
+    }
+}
+'@,
+@'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace Hindreel
+{
+    internal sealed class Recording
+    {
+        public readonly string Folder, Format, App, Dir;
+        public readonly DateTime Started = DateTime.Now;
+        public readonly List<string> Parts = new List<string>();
+        private readonly Stopwatch active = new Stopwatch();
+        private FileStream fs;
+        private int session = -1;
+        private bool paused;
+        public long Bytes;
+        public string Error;
+
+        public Recording(string folder, string format, string app)
+        {
+            Folder = folder;
+            Format = format;
+            App = app;
+            Dir = Path.Combine(folder, ".hindreel-recording-" + DateTime.Now.Ticks);
+            Directory.CreateDirectory(Dir);
+            try { File.SetAttributes(Dir, File.GetAttributes(Dir) | FileAttributes.Hidden); } catch { }
+            File.WriteAllText(Path.Combine(Dir, "info.txt"), format + "\n" + (app ?? ""), Encoding.UTF8);
+            active.Start();
+        }
+
+        public bool Paused { get { return paused; } }
+        public double Seconds { get { return active.Elapsed.TotalSeconds; } }
+
+        public void SetPaused(bool on)
+        {
+            if (on == paused) return;
+            paused = on;
+            if (on) { active.Stop(); Close(); }
+            else active.Start();
+        }
+
+        public void Packet(byte[] buf, int offset, bool key, int sess, byte[] pat, byte[] pmt)
+        {
+            if (paused || Error != null) return;
+            try
+            {
+                if (fs == null || sess != session)
+                {
+                    if (!key) return;
+                    Close();
+                    session = sess;
+                    string part = Path.Combine(Dir, "part" + Parts.Count.ToString("000", CultureInfo.InvariantCulture) + ".ts");
+                    Parts.Add(part);
+                    fs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20);
+                    if (pat != null) { fs.Write(pat, 0, 188); Bytes += 188; }
+                    if (pmt != null) { fs.Write(pmt, 0, 188); Bytes += 188; }
+                }
+                fs.Write(buf, offset, 188);
+                Bytes += 188;
+            }
+            catch (Exception ex)
+            {
+                Error = Space.IsFull(ex) ? Space.Message(Folder) : ex.Message;
+                Log.Error("Recording write: " + ex.Message);
+                Close();
+            }
+        }
+
+        public void Close()
+        {
+            if (fs == null) return;
+            try { fs.Dispose(); } catch { }
+            fs = null;
+        }
+
+        public ClipResult Finish()
+        {
+            active.Stop();
+            Close();
+            return Join(Dir, Folder, Format, App, Seconds);
+        }
+
+        public static ClipResult Join(string dir, string folder, string format, string app, double seconds)
+        {
+            ClipResult r = new ClipResult();
+            r.App = app;
+            List<string> parts = new List<string>();
+            foreach (string f in Directory.GetFiles(dir, "part*.ts"))
+                if (new FileInfo(f).Length > 188 * 4) parts.Add(f);
+            parts.Sort(StringComparer.OrdinalIgnoreCase);
+            if (parts.Count == 0)
+            {
+                r.Error = L.T("errNothing");
+                TryDelete(dir);
+                return r;
+            }
+            string stamp = Directory.GetCreationTime(dir).ToString("yyyy-MM-dd HH-mm-ss");
+            string baseName = (string.IsNullOrEmpty(app) ? L.T("recordingName") : app) + " " + stamp;
+            string path = Path.Combine(folder, baseName + "." + format);
+            for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, baseName + " (" + n + ")." + format);
+            long size = 0;
+            foreach (string f in parts) size += new FileInfo(f).Length;
+            long free = Space.Free(folder);
+            if (free >= 0 && free < size + Space.Margin)
+            {
+                Log.Warn("Not enough space to join the recording (" + size / 1048576 + " MB needed, " + free / 1048576 + " MB free), keeping the parts");
+                r.Error = KeepParts(parts, folder, baseName);
+                TryDelete(dir);
+                return r;
+            }
+            string list = Path.Combine(dir, "list.txt");
+            StringBuilder sb = new StringBuilder();
+            foreach (string part in parts) sb.Append("file '").Append(part.Replace("'", "'\\''")).Append("'\n");
+            File.WriteAllText(list, sb.ToString());
+            string args = "-y -hide_banner -loglevel error -f concat -safe 0 -i \"" + list + "\" -map 0 -c copy -avoid_negative_ts make_zero " +
+                          (format == "mp4" ? "-movflags +faststart " : "") + "\"" + path + "\"";
+            StringBuilder err = new StringBuilder();
+            int code = Ffmpeg.Exe == null ? -1 : Ffmpeg.RunCode(Ffmpeg.Exe, args, 30 * 60 * 1000, err);
+            if (code != 0 || !File.Exists(path))
+            {
+                Log.Error("Recording join failed (" + code + "): " + err.ToString().Trim());
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+                r.Error = KeepParts(parts, folder, baseName);
+                TryDelete(dir);
+                return r;
+            }
+            TryDelete(dir);
+            r.Path = path;
+            r.Seconds = seconds > 0 ? seconds : Probe(path);
+            r.Bytes = new FileInfo(path).Length;
+            Log.Info("Recording saved " + path + " (" + r.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s, " + r.Bytes / 1024 + " KB)");
+            Thumbs.Make(path);
+            return r;
+        }
+
+        private static double Probe(string path)
+        {
+            try
+            {
+                StringBuilder err = new StringBuilder();
+                Ffmpeg.RunCode(Ffmpeg.Exe, "-hide_banner -i \"" + path + "\"", 20000, err);
+                string s = err.ToString();
+                int i = s.IndexOf("Duration: ", StringComparison.Ordinal);
+                if (i >= 0)
+                {
+                    TimeSpan t;
+                    if (TimeSpan.TryParse(s.Substring(i + 10, 11), CultureInfo.InvariantCulture, out t)) return t.TotalSeconds;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        private static string KeepParts(List<string> parts, string folder, string baseName)
+        {
+            int kept = 0;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                try
+                {
+                    string target = Path.Combine(folder, baseName + (parts.Count > 1 ? " part " + (i + 1) : "") + ".ts");
+                    File.Move(parts[i], target);
+                    kept++;
+                }
+                catch (Exception ex) { Log.Warn("Keep part: " + ex.Message); }
+            }
+            return kept > 0 ? L.T("errJoinKept") : L.T("errSave");
+        }
+
+        private static void TryDelete(string dir)
+        {
+            try { Directory.Delete(dir, true); } catch (Exception ex) { Log.Warn("Recording folder: " + ex.Message); }
+        }
+
+        public static List<string> Leftovers(string folder)
+        {
+            List<string> list = new List<string>();
+            try
+            {
+                if (Directory.Exists(folder))
+                    foreach (string d in Directory.GetDirectories(folder, ".hindreel-recording-*")) list.Add(d);
+            }
+            catch { }
+            return list;
+        }
+
+        public static ClipResult Recover(string dir, string folder)
+        {
+            string format = "mp4", app = null;
+            try
+            {
+                string[] info = File.ReadAllLines(Path.Combine(dir, "info.txt"), Encoding.UTF8);
+                if (info.Length > 0 && (info[0] == "mp4" || info[0] == "mkv")) format = info[0];
+                if (info.Length > 1 && info[1].Length > 0) app = info[1];
+            }
+            catch { }
+            Log.Info("Recovering an unfinished recording from " + dir);
+            return Join(dir, folder, format, app, 0);
+        }
+    }
+
+    internal static class Space
+    {
+        public const long Margin = 300L * 1024 * 1024;
+        public const long StartNeeds = 2L * 1024 * 1024 * 1024;
+
+        public static long Free(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(path));
+                if (string.IsNullOrEmpty(root)) return -1;
+                if (root.StartsWith(@"\\", StringComparison.Ordinal))
+                {
+                    ulong a, t, f;
+                    string dir = path;
+                    while (!Directory.Exists(dir) && Path.GetDirectoryName(dir) != null) dir = Path.GetDirectoryName(dir);
+                    return Native.GetDiskFreeSpaceEx(dir, out a, out t, out f) ? (long)a : -1;
+                }
+                return new DriveInfo(root).AvailableFreeSpace;
+            }
+            catch { return -1; }
+        }
+
+        public static string Drive(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(path)) ?? "";
+                return root.TrimEnd('\\');
+            }
+            catch { return ""; }
+        }
+
+        public static bool SameDrive(string a, string b)
+        {
+            return string.Equals(Drive(a), Drive(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsFull(Exception ex)
+        {
+            IOException io = ex as IOException;
+            if (io == null) return false;
+            int code = io.HResult & 0xFFFF;
+            return code == 0x70 || code == 0x27;
+        }
+
+        public static string Message(string path)
+        {
+            long free = Free(path);
+            return L.F("errSpace", Drive(path), L.Size(Math.Max(0, free)));
         }
     }
 }
@@ -6138,7 +7102,18 @@ namespace Hindreel
     internal sealed class Shortcut
     {
         public int Seconds = 30;
+        public string Kind = "clip";
         public HotkeySpec Keys = new HotkeySpec();
+
+        public bool IsClip { get { return Kind == "clip"; } }
+        public int Order { get { return Kind == "clip" ? Seconds : Kind == "record" ? 100000 : 100001; } }
+
+        public static Shortcut Action(string kind, string keys)
+        {
+            Shortcut s = Make(30, keys);
+            s.Kind = kind;
+            return s;
+        }
         public bool On = true;
         public bool Taken;
 
@@ -6163,6 +7138,9 @@ namespace Hindreel
         public const int MaxSeconds = 600;
         public List<Shortcut> Shortcuts = new List<Shortcut>();
         public string Screen = "";
+        public string CaptureMode = "screen";
+        public string WindowExe = "";
+        public string WindowName = "";
         public int Fps = 60;
         public string Quality = "medium";
         public string Resolution = "native";
@@ -6175,7 +7153,7 @@ namespace Hindreel
         public int MicGain = 100;
         public int SystemGain = 100;
         public bool SeparateTracks;
-        public List<MutedApp> MutedApps = new List<MutedApp>();
+        public List<AppVolume> AppVolumes = new List<AppVolume>();
         public string Folder = "";
         public string Format = "mp4";
         public bool NameAfterApp = true;
@@ -6194,15 +7172,28 @@ namespace Hindreel
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Hindreel"); }
         }
 
-        public string[] MutedExes
+        public AppVolume FindVolume(string exe)
+        {
+            string k = AppAudio.Key(exe);
+            foreach (AppVolume v in AppVolumes) if (AppAudio.Key(v.Exe) == k) return v;
+            return null;
+        }
+
+        public Dictionary<string, float> AppGains
         {
             get
             {
-                string[] a = new string[MutedApps.Count];
-                for (int i = 0; i < a.Length; i++) a[i] = MutedApps[i].Exe;
-                return a;
+                Dictionary<string, float> d = new Dictionary<string, float>();
+                foreach (AppVolume v in AppVolumes)
+                {
+                    float g = v.Muted ? 0f : v.Volume / 100f;
+                    if (g != 1f) d[AppAudio.Key(v.Exe)] = g;
+                }
+                return d;
             }
         }
+
+        public bool WindowMode { get { return CaptureMode == "window"; } }
 
         public string ClipFolder { get { return string.IsNullOrEmpty(Folder) ? DefaultFolder : Folder; } }
 
@@ -6211,7 +7202,7 @@ namespace Hindreel
             get
             {
                 int max = 0;
-                foreach (Shortcut s in Shortcuts) if (s.On && s.Seconds > max) max = s.Seconds;
+                foreach (Shortcut s in Shortcuts) if (s.On && s.IsClip && s.Seconds > max) max = s.Seconds;
                 return Math.Max(5, Math.Min(MaxSeconds, max));
             }
         }
@@ -6221,6 +7212,8 @@ namespace Hindreel
             List<Shortcut> list = new List<Shortcut>();
             list.Add(Shortcut.Make(15, "Ctrl+Alt+F6"));
             list.Add(Shortcut.Make(30, "Ctrl+Alt+F7"));
+            list.Add(Shortcut.Action("record", "Ctrl+Alt+F9"));
+            list.Add(Shortcut.Action("pause", "Ctrl+Alt+F10"));
             return list;
         }
 
@@ -6248,9 +7241,20 @@ namespace Hindreel
                                 sc.Seconds = Math.Max(1, Math.Min(MaxSeconds, j.Int("seconds", 30)));
                                 sc.Keys = HotkeySpec.Parse(j.Str("keys"));
                                 sc.On = j.Bool("on", true);
+                                sc.Kind = Pick(j.Str("kind"), "clip", "clip", "record", "pause");
                                 s.Shortcuts.Add(sc);
                             }
+                        if (list != null && !o.Bool("recordKeys", false))
+                        {
+                            HashSet<string> used = new HashSet<string>();
+                            foreach (Shortcut x in s.Shortcuts) used.Add(x.Keys.Serialize());
+                            foreach (Shortcut x in Defaults())
+                                if (!x.IsClip && !used.Contains(x.Keys.Serialize())) s.Shortcuts.Add(x);
+                        }
                         s.Screen = o.Str("screen") ?? "";
+                        s.CaptureMode = Pick(o.Str("captureMode"), s.CaptureMode, "screen", "window");
+                        s.WindowExe = o.Str("windowExe") ?? "";
+                        s.WindowName = o.Str("windowName") ?? s.WindowExe;
                         s.Fps = o.Int("fps", 60) == 30 ? 30 : 60;
                         s.Quality = Pick(o.Str("quality"), s.Quality, "low", "medium", "high", "max");
                         s.Resolution = Pick(o.Str("resolution"), s.Resolution, "native", "1080", "720");
@@ -6263,17 +7267,22 @@ namespace Hindreel
                         s.MicGain = Math.Max(0, Math.Min(300, o.Int("micGain", 100)));
                         s.SystemGain = Math.Max(0, Math.Min(200, o.Int("systemGain", 100)));
                         s.SeparateTracks = o.Bool("separateTracks", s.SeparateTracks);
-                        List<object> muted = o.ContainsKey("mutedApps") ? o["mutedApps"] as List<object> : null;
-                        if (muted != null)
-                            foreach (object item in muted)
+                        foreach (string list2 in new[] { "appVolumes", "mutedApps" })
+                        {
+                            List<object> vols = o.ContainsKey(list2) ? o[list2] as List<object> : null;
+                            if (vols == null) continue;
+                            foreach (object item in vols)
                             {
                                 JObj j = item as JObj;
                                 if (j == null || string.IsNullOrEmpty(j.Str("exe"))) continue;
-                                MutedApp m = new MutedApp();
-                                m.Exe = j.Str("exe");
-                                m.Name = j.Str("name") ?? m.Exe;
-                                s.MutedApps.Add(m);
+                                AppVolume v = new AppVolume();
+                                v.Exe = j.Str("exe");
+                                v.Name = j.Str("name") ?? v.Exe;
+                                v.Volume = Math.Max(0, Math.Min(200, j.Int("volume", 100)));
+                                v.Muted = list2 == "mutedApps" || j.Bool("muted", false);
+                                if (s.FindVolume(v.Exe) == null) s.AppVolumes.Add(v);
                             }
+                        }
                         s.Folder = o.Str("folder") ?? "";
                         s.Format = Pick(o.Str("format"), s.Format, "mp4", "mkv");
                         s.NameAfterApp = o.Bool("nameAfterApp", s.NameAfterApp);
@@ -6307,11 +7316,14 @@ namespace Hindreel
                 JObj o = new JObj();
                 List<object> list = new List<object>();
                 foreach (Shortcut sc in Shortcuts)
-                    list.Add(new JObj().Put("seconds", sc.Seconds).Put("keys", sc.Keys.Serialize()).Put("on", sc.On));
+                    list.Add(new JObj().Put("seconds", sc.Seconds).Put("kind", sc.Kind).Put("keys", sc.Keys.Serialize()).Put("on", sc.On));
                 o["shortcuts"] = list;
-                List<object> muted = new List<object>();
-                foreach (MutedApp m in MutedApps) muted.Add(new JObj().Put("exe", m.Exe).Put("name", m.Name));
-                o["mutedApps"] = muted;
+                o["recordKeys"] = true;
+                List<object> vols = new List<object>();
+                foreach (AppVolume v in AppVolumes)
+                    if (v.Muted || v.Volume != 100) vols.Add(new JObj().Put("exe", v.Exe).Put("name", v.Name).Put("volume", v.Volume).Put("muted", v.Muted));
+                o["appVolumes"] = vols;
+                o.Put("captureMode", CaptureMode).Put("windowExe", WindowExe).Put("windowName", WindowName);
                 o.Put("screen", Screen).Put("fps", Fps).Put("quality", Quality).Put("resolution", Resolution).Put("encoder", Encoder).Put("cursor", Cursor);
                 o.Put("systemAudio", SystemAudio).Put("systemDevice", SystemDevice).Put("mic", Mic).Put("micDevice", MicDevice).Put("micGain", MicGain).Put("systemGain", SystemGain).Put("separateTracks", SeparateTracks);
                 o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("message", Message);
@@ -6325,10 +7337,12 @@ namespace Hindreel
         }
     }
 
-    internal sealed class MutedApp
+    internal sealed class AppVolume
     {
         public string Exe;
         public string Name;
+        public int Volume = 100;
+        public bool Muted;
     }
 
     internal static class Log
@@ -6522,7 +7536,8 @@ namespace Hindreel
         private Osd osd;
         private bool exiting;
         private int pendingRefresh, saving;
-        private System.Windows.Forms.Timer restartTimer, memTimer;
+        private System.Windows.Forms.Timer restartTimer, memTimer, recTimer;
+        private bool recWarned;
         private CancellationTokenSource download;
 
         public bool DownloadBusy { get; private set; }
@@ -6564,6 +7579,9 @@ namespace Hindreel
             memTimer.Interval = 60000;
             memTimer.Tick += delegate { TrimMemory(); };
             memTimer.Start();
+            recTimer = new System.Windows.Forms.Timer();
+            recTimer.Interval = 1000;
+            recTimer.Tick += delegate { RecTick(); };
 
             if (Program.Packaged) { bool on = Startup.IsSet(); if (on != Cfg.StartWithWindows) { Cfg.StartWithWindows = on; Cfg.Save(); } }
             else if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
@@ -6572,7 +7590,7 @@ namespace Hindreel
             SystemEvents.PowerModeChanged += OnPower;
             Log.Info("Started, version " + Program.Version);
             Install.RefreshShortcuts();
-            ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+            ThreadPool.QueueUserWorkItem(delegate { StartEngine(); RecoverRecordings(); });
             if (showWindow) Post(OpenWindow);
             else Program.CloseSplash();
         }
@@ -6627,6 +7645,7 @@ namespace Hindreel
             get
             {
                 if (Saving) return Mark.Saving;
+                if (Recording) return RecPaused ? Mark.RecPaused : Mark.Recording;
                 RecState s = State;
                 if (s == RecState.Running) return Mark.Ready;
                 if (s == RecState.Failed || s == RecState.NoFfmpeg) return Mark.Problem;
@@ -6652,6 +7671,7 @@ namespace Hindreel
 
         public string StatusTitle()
         {
+            if (Recording) return L.F(RecPaused ? "stRecPaused" : "stRecording", Clock(RecSeconds));
             switch (State)
             {
                 case RecState.Running: return L.T("stRunning");
@@ -6664,12 +7684,22 @@ namespace Hindreel
 
         public string StatusHint()
         {
+            if (Recording)
+            {
+                Hindreel.Recording cur = Rec.Rec;
+                if (cur != null && cur.Error != null) return cur.Error;
+                if (State != RecState.Running) return State == RecState.Failed ? (Rec.Error ?? L.T("errCapture")) : L.T("hintStarting");
+                Shortcut stop = KeyFor("record"), pause = KeyFor("pause");
+                if (stop != null && pause != null) return L.F(RecPaused ? "hintRecPausedKeys" : "hintRecKeys", stop.Keys.Display(), pause.Keys.Display());
+                if (stop != null) return L.F("hintRecStopKey", stop.Keys.Display());
+                return L.T(RecPaused ? "hintRecPaused" : "hintRec");
+            }
             switch (State)
             {
                 case RecState.Running:
                     Shortcut best = null;
                     foreach (Shortcut s in Cfg.Shortcuts)
-                        if (s.On && !s.Keys.IsEmpty && !s.Taken && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
+                        if (s.On && s.IsClip && !s.Keys.IsEmpty && !s.Taken && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
                     return best == null ? L.T("hintRunningNoKey") : L.F("hintRunning", best.Keys.Display(), L.Last(best.Seconds));
                 case RecState.Paused: return L.T("hintPaused");
                 case RecState.NoFfmpeg: return L.T("hintNoFfmpeg");
@@ -6708,7 +7738,134 @@ namespace Hindreel
         private void OnHotkey(int id)
         {
             if (id < 1 || id > Cfg.Shortcuts.Count) return;
-            SaveClip(Cfg.Shortcuts[id - 1].Seconds);
+            Shortcut s = Cfg.Shortcuts[id - 1];
+            if (s.Kind == "record") ToggleRecording();
+            else if (s.Kind == "pause") ToggleRecordingPause();
+            else SaveClip(s.Seconds);
+        }
+
+        public bool Recording { get { return preview ? FakeRecording > 0 : Rec.Rec != null; } }
+        public bool RecPaused { get { return preview ? FakeRecording == 2 : Rec.Rec != null && Rec.Rec.Paused; } }
+        public double RecSeconds { get { return preview ? 754 : Rec.Rec != null ? Rec.Rec.Seconds : 0; } }
+        public long RecBytes { get { return preview ? 1503238553L : Rec.Rec != null ? Rec.Rec.Bytes : 0; } }
+        public int FakeRecording;
+
+        public Shortcut KeyFor(string kind)
+        {
+            foreach (Shortcut s in Cfg.Shortcuts) if (s.On && s.Kind == kind && !s.Keys.IsEmpty && !s.Taken) return s;
+            return null;
+        }
+
+        public static string Clock(double seconds)
+        {
+            int t = (int)seconds;
+            return t >= 3600 ? string.Format("{0}:{1:00}:{2:00}", t / 3600, t / 60 % 60, t % 60) : string.Format("{0:00}:{1:00}", t / 60, t % 60);
+        }
+
+        public void ToggleRecording()
+        {
+            if (Recording) StopRecording(null);
+            else StartRecording();
+        }
+
+        public void StartRecording()
+        {
+            if (preview || Recording) return;
+            if (Cfg.Paused)
+            {
+                Cfg.Paused = false;
+                Cfg.Save();
+                ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+            }
+            else if (State != RecState.Running && State != RecState.Starting)
+            {
+                Show(false, L.T("errNotRunning"));
+                return;
+            }
+            string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
+            string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
+            if (err != null)
+            {
+                Show(false, L.T("osdRecFailed") + ". " + err);
+                return;
+            }
+            recWarned = false;
+            recTimer.Start();
+            Show(true, L.T("osdRecStarted"));
+            Notify();
+        }
+
+        public void ToggleRecordingPause()
+        {
+            if (!Recording) return;
+            bool on = !RecPaused;
+            Rec.PauseRecording(on);
+            Show(true, L.T(on ? "osdRecPaused" : "osdRecResumed"));
+            Notify();
+        }
+
+        public void StopRecording(string why)
+        {
+            if (!Recording) return;
+            recTimer.Stop();
+            MonitorInfo mon = Monitors.OfForeground();
+            Interlocked.Increment(ref saving);
+            UpdateTray();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ClipResult r = Rec.StopRecording();
+                Interlocked.Decrement(ref saving);
+                Post(delegate
+                {
+                    UpdateTray();
+                    if (r == null) return;
+                    if (r.Error == null) Show(true, (why != null ? why + ". " : "") + L.F("osdRecSaved", L.Duration(r.Seconds)), mon);
+                    else Show(false, (why != null ? why + ". " : L.T("osdFailed") + ". ") + r.Error, mon);
+                    Action h = ClipsChanged;
+                    if (h != null) h();
+                });
+            });
+        }
+
+        private void RecTick()
+        {
+            Hindreel.Recording r = Rec.Rec;
+            if (r == null) { recTimer.Stop(); return; }
+            if (r.Error != null)
+            {
+                StopRecording(L.T("osdRecStopped"));
+                return;
+            }
+            long free = Space.Free(r.Folder);
+            if (free >= 0 && free < r.Bytes + Space.Margin)
+            {
+                Log.Warn("Recording stopped, " + free / 1048576 + " MB left on " + Space.Drive(r.Folder));
+                StopRecording(L.F("osdRecSpace", Space.Drive(r.Folder)));
+                return;
+            }
+            if (!recWarned && free >= 0 && free < r.Bytes + Space.Margin + 2L * 1024 * 1024 * 1024)
+            {
+                recWarned = true;
+                Show(false, L.F("osdLowSpace", Space.Drive(r.Folder), L.Size(free)));
+            }
+            Notify();
+        }
+
+        public string SpaceText()
+        {
+            long free = preview ? 128849018880L : Space.Free(Cfg.ClipFolder);
+            if (free < 0) return "";
+            return L.F("freeOn", L.Size(free), Space.Drive(Cfg.ClipFolder));
+        }
+
+        private void RecoverRecordings()
+        {
+            string folder = Cfg.ClipFolder;
+            foreach (string dir in Hindreel.Recording.Leftovers(folder))
+            {
+                ClipResult r = Hindreel.Recording.Recover(dir, folder);
+                if (r.Error == null) Post(delegate { Show(true, L.T("osdRecovered")); Action h = ClipsChanged; if (h != null) h(); });
+            }
         }
 
         public void SaveClip(int seconds)
@@ -6788,6 +7945,7 @@ namespace Hindreel
         {
             Cfg.Paused = !Cfg.Paused;
             Cfg.Save();
+            if (Recording && Cfg.Paused && !RecPaused) Rec.PauseRecording(true);
             Log.Info(Cfg.Paused ? "Paused" : "Resumed");
             ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
         }
@@ -6854,7 +8012,7 @@ namespace Hindreel
             List<int> seen = new List<int>();
             foreach (Shortcut s in Cfg.Shortcuts)
             {
-                if (!s.On || seen.Contains(s.Seconds)) continue;
+                if (!s.On || !s.IsClip || seen.Contains(s.Seconds)) continue;
                 seen.Add(s.Seconds);
                 int secs = s.Seconds;
                 ToolStripMenuItem it = new ToolStripMenuItem(L.Cap(L.F("menuSave", L.Last(secs))), null, delegate { SaveClip(secs); });
@@ -6863,6 +8021,17 @@ namespace Hindreel
                 menu.Items.Add(it);
             }
             if (seen.Count > 0) menu.Items.Add(new ToolStripSeparator());
+            Shortcut rk = KeyFor("record"), pk = KeyFor("pause");
+            ToolStripMenuItem recItem = new ToolStripMenuItem(L.T(Recording ? "stopRecording" : "startRecording"), null, delegate { ToggleRecording(); });
+            if (rk != null) recItem.ShortcutKeyDisplayString = rk.Keys.Display();
+            menu.Items.Add(recItem);
+            if (Recording)
+            {
+                ToolStripMenuItem pi = new ToolStripMenuItem(L.T(RecPaused ? "resumeRecording" : "pauseRecording"), null, delegate { ToggleRecordingPause(); });
+                if (pk != null) pi.ShortcutKeyDisplayString = pk.Keys.Display();
+                menu.Items.Add(pi);
+            }
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem(L.T(Cfg.Paused ? "resume" : "pause"), null, delegate { TogglePause(); }));
             menu.Items.Add(new ToolStripMenuItem(L.T("menuFolder"), null, delegate { OpenFolder(); }));
             menu.Items.Add(new ToolStripMenuItem(L.T("menuOpen"), null, delegate { OpenWindow(); }));
@@ -6948,6 +8117,7 @@ namespace Hindreel
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             if (hotkeys != null) hotkeys.Dispose();
             if (download != null) download.Cancel();
+            if (Rec.Rec != null) { if (recTimer != null) recTimer.Stop(); try { Rec.StopRecording(); } catch (Exception ex) { Log.Error("Recording on quit: " + ex.Message); } }
             Rec.Dispose();
             ExitThread();
         }
@@ -7429,8 +8599,12 @@ namespace Hindreel
 
     internal sealed class IconButton : Painted
     {
-        private readonly Glyphs glyph;
+        private Glyphs glyph;
+        private bool active;
         private readonly bool danger;
+
+        public Glyphs Glyph { get { return glyph; } set { glyph = value; Invalidate(); } }
+        public bool Active { get { return active; } set { active = value; Invalidate(); } }
 
         public IconButton(float sc, Glyphs glyph, string tip, bool danger, EventHandler click) : base(sc)
         {
@@ -7458,11 +8632,11 @@ namespace Hindreel
             Graphics g = Prepare(e);
             Palette p = Theme.P;
             RectangleF r = new RectangleF(0, 0, Width - 1, Height - 1);
-            if (Hover)
+            if (Hover || active)
                 using (GraphicsPath path = Icons.Rounded(r, 9 * Sc))
-                using (SolidBrush br = new SolidBrush(p.HoverFill))
+                using (SolidBrush br = new SolidBrush(active ? p.OrangeSoft : p.HoverFill))
                     g.FillPath(br, path);
-            Color c = Hover ? (danger ? p.Danger : p.Text) : p.Muted;
+            Color c = active ? p.Text : Hover ? (danger ? p.Danger : p.Text) : p.Muted;
             float s = D(20);
             Icons.Draw(g, glyph, new RectangleF((Width - s) / 2f, (Height - s) / 2f, s, s), c, 1.7f * Sc);
             if (ShowRing) Ring(g, RectangleF.Inflate(r, -1, -1), 9 * Sc);

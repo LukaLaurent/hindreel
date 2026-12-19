@@ -138,7 +138,7 @@ namespace Hindreel
             bool now = IsHandleCreated && ClientRectangle.Contains(PointToClient(Cursor.Position));
             if (now == hot) return;
             hot = now;
-            foreach (Control c in Controls) c.BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
+            BackColor = hot ? Theme.P.Surface2 : Theme.P.Surface;
             Invalidate(true);
         }
 
@@ -445,6 +445,67 @@ namespace Hindreel
         protected override void Dispose(bool disposing)
         {
             if (disposing) image.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    internal sealed class NovaLink : Painted
+    {
+        private readonly Image nova;
+        private readonly string title, sub;
+
+        public NovaLink(float sc, string title, string sub) : base(sc)
+        {
+            this.title = title;
+            this.sub = sub;
+            try
+            {
+                string f = System.IO.Path.Combine(Program.AssetsDir, "nova.png");
+                if (System.IO.File.Exists(f)) nova = Image.FromStream(new System.IO.MemoryStream(System.IO.File.ReadAllBytes(f)));
+            }
+            catch { nova = null; }
+            AccessibleName = "novafox.fr";
+            int tw = Math.Max(TextRenderer.MeasureText(title, Fonts.Strong(14.5f * sc), Size.Empty, TextFormatFlags.NoPadding).Width,
+                TextRenderer.MeasureText(sub, Fonts.Body(12.5f * sc), Size.Empty, TextFormatFlags.NoPadding).Width);
+            Size = new Size(D(14) + D(36) + D(12) + tw + D(22), D(62));
+            Click += delegate { Program.OpenPath("https://novafox.fr"); };
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { OnClick(EventArgs.Empty); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Palette p = Theme.P;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Icons.Rounded(r, 14 * Sc))
+            using (SolidBrush br = new SolidBrush(Hover ? p.Surface2 : p.Surface))
+            using (Pen pen = new Pen(Hover ? p.Orange : p.Border, Math.Max(1f, Sc)))
+            {
+                g.FillPath(br, path);
+                g.DrawPath(pen, path);
+            }
+            RectangleF ib = new RectangleF(D(14), (Height - D(36)) / 2f, D(36), D(36));
+            if (nova != null)
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(nova, ib);
+            }
+            int tx = (int)ib.Right + D(12);
+            TextRenderer.DrawText(g, title, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(11), Width - tx - D(10), D(22)), p.Text,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, sub, Fonts.Body(12.5f * Sc), new Rectangle(tx, D(32), Width - tx - D(10), D(20)), p.Muted,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            if (ShowRing) Ring(g, RectangleF.Inflate(r, -1, -1), 14 * Sc);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && nova != null) nova.Dispose();
             base.Dispose(disposing);
         }
     }

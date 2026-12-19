@@ -92,6 +92,9 @@ namespace Hindreel
     {
         public int Exclude;
         public readonly List<int> Include = new List<int>();
+        public readonly Dictionary<int, float> Gains = new Dictionary<int, float>();
+
+        public float GainOf(int pid) { float g; return Gains.TryGetValue(pid, out g) ? g : 1f; }
 
         public string Key
         {
@@ -280,18 +283,25 @@ namespace Hindreel
             return false;
         }
 
-        public static AppPlan Plan(string[] muted)
+        public static AppPlan Plan(Dictionary<string, float> gains)
         {
-            if (muted == null || muted.Length == 0 || !Supported) return null;
-            HashSet<string> off = new HashSet<string>();
-            foreach (string m in muted) off.Add(Key(m));
+            if (gains == null || gains.Count == 0 || !Supported) return null;
             List<AppSession> sessions = SessionsHere(false);
+            Dictionary<int, float> gain = new Dictionary<int, float>();
             List<int> excluded = new List<int>(), others = new List<int>();
-            foreach (AppSession s in sessions) (off.Contains(Key(s.Exe)) ? excluded : others).Add(s.Pid);
-            if (excluded.Count == 0) return null;
+            bool custom = false;
+            foreach (AppSession s in sessions)
+            {
+                float g;
+                if (!gains.TryGetValue(Key(s.Exe), out g)) g = 1f;
+                gain[s.Pid] = g;
+                if (g <= 0f) excluded.Add(s.Pid);
+                else { others.Add(s.Pid); if (g != 1f) custom = true; }
+            }
+            if (excluded.Count == 0 && !custom) return null;
             Dictionary<int, int> parents = Parents();
             AppPlan plan = new AppPlan();
-            if (excluded.Count == 1)
+            if (!custom && excluded.Count == 1)
             {
                 bool safe = true;
                 foreach (int o in others) if (Descends(o, excluded[0], parents)) { safe = false; break; }
@@ -301,18 +311,18 @@ namespace Hindreel
             foreach (int o in others)
             {
                 bool covers = false;
-                foreach (int x in excluded) if (Descends(x, o, parents)) { covers = true; break; }
+                foreach (AppSession x in sessions)
+                    if (x.Pid != o && gain[x.Pid] != gain[o] && Descends(x.Pid, o, parents)) { covers = true; break; }
                 if (!covers) keep.Add(o);
             }
             foreach (int k in keep)
             {
                 bool child = false;
                 foreach (int a in keep) if (a != k && Descends(k, a, parents)) { child = true; break; }
-                if (!child) plan.Include.Add(k);
+                if (!child) { plan.Include.Add(k); plan.Gains[k] = gain[k]; }
             }
             return plan;
         }
-
         public static IAudioClient Open(int pid, bool exclude, out EventWaitHandle ev)
         {
             ev = null;

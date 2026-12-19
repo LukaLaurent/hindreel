@@ -69,7 +69,7 @@ namespace Hindreel
             if (Shift) parts.Add(L.T("keyShift"));
             if (Win) parts.Add("Win");
             parts.Add(KeyName(Key));
-            return string.Join(" + ", parts.ToArray());
+            return string.Join("\u00A0+\u00A0", parts.ToArray()).Replace(' ', '\u00A0');
         }
 
         public static string KeyName(Keys k)

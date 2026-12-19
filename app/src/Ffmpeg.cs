@@ -79,6 +79,22 @@ namespace Hindreel
             }
         }
 
+        public static bool HasFilter(string name)
+        {
+            lock (typeof(Ffmpeg))
+            {
+                if (encoders == null) encoders = new Dictionary<string, bool>();
+                bool ok;
+                if (encoders.TryGetValue("filter:" + name, out ok)) return ok;
+                string exe = Exe;
+                if (exe == null) return false;
+                StringBuilder err = new StringBuilder();
+                ok = RunCode(exe, "-hide_banner -h filter=" + name, 10000, err) == 0 && !err.ToString().Contains("Unknown filter");
+                encoders["filter:" + name] = ok;
+                return ok;
+            }
+        }
+
         public static bool HasEncoder(string name)
         {
             lock (typeof(Ffmpeg))

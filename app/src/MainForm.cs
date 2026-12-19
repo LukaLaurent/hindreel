@@ -150,8 +150,10 @@ namespace Hindreel
 
         private string Meta()
         {
+            if (app.Recording) return L.F("recMeta", L.Size(app.RecBytes), app.SpaceText());
             if (app.State != RecState.Running) return "";
             if (app.Preview) return L.F("memory", L.Duration(app.Cfg.BufferSeconds), L.Size(Estimate(app.Cfg, null)));
+            if (app.Cfg.WindowMode && app.Rec.WindowMissing) return app.Cfg.WindowExe == "" ? L.T("windowNone") : L.F("windowWaiting", app.Cfg.WindowName);
             double secs = Math.Min(app.Rec.BufferedSeconds, app.Cfg.BufferSeconds);
             return L.F("memory", L.Duration(secs), L.Size(app.Rec.MemoryBytes));
         }
@@ -159,7 +161,7 @@ namespace Hindreel
         private string Signature()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang);
+            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang).Append(app.Recording).Append(app.RecPaused).Append(app.Saving);
             return sb.ToString();
         }
 
@@ -303,14 +305,27 @@ namespace Hindreel
             dot = new StatusDot(sc, 64, app.CurrentMark);
             dot.Location = new Point(D(22), (status.Height - dot.Height) / 2);
             status.Controls.Add(dot);
-            PillButton pause = null;
-            if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
+            List<PillButton> acts = new List<PillButton>();
+            bool recording = app.Recording;
+            if (recording)
             {
-                pause = new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36);
-                pause.Location = new Point(cw - D(22) - pause.Width, (status.Height - pause.Height) / 2);
-                status.Controls.Add(pause);
+                acts.Add(new PillButton(sc, L.T(app.RecPaused ? "resume" : "pause"), false, delegate { app.ToggleRecordingPause(); }, 36));
+                acts.Add(new PillButton(sc, L.T("stop"), true, delegate { app.StopRecording(null); }, 36));
             }
-            int textRight = (pause != null ? pause.Left : cw) - D(18);
+            else if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
+            {
+                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T("record"), false, delegate { app.StartRecording(); }, 36));
+                acts.Add(new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36));
+            }
+            int ax = cw - D(22);
+            for (int i = acts.Count - 1; i >= 0; i--)
+            {
+                ax -= acts[i].Width;
+                acts[i].Left = ax;
+                ax -= D(8);
+                status.Controls.Add(acts[i]);
+            }
+            int textRight = (acts.Count > 0 ? acts[0].Left : cw) - D(18);
             int tx = dot.Right + D(18);
             statusTitle = Ui.Text(app.StatusTitle(), Fonts.Head(19f * sc), p.Text, p.Surface);
             statusHint = Ui.Text(app.StatusHint(), Fonts.Body(13.5f * sc), p.Text, p.Surface);
@@ -322,13 +337,17 @@ namespace Hindreel
                 l.AutoSize = false;
                 l.Size = new Size(tw, TextRenderer.MeasureText(l.Text.Length > 0 ? l.Text : " ", l.Font, new Size(tw, 0), TextFormatFlags.WordBreak).Height + D(2));
             }
-            int block = statusTitle.Height + D(4) + statusHint.Height + (st == RecState.Running ? D(4) + statusMeta.Height : 0);
+            bool showMeta = statusMeta.Text.Length > 0;
+            int block = statusTitle.Height + D(4) + statusHint.Height + (showMeta ? D(4) + statusMeta.Height : 0);
+            status.Height = Math.Max(D(120), block + D(40));
+            dot.Top = (status.Height - dot.Height) / 2;
+            foreach (PillButton a in acts) a.Top = (status.Height - a.Height) / 2;
             statusTitle.Location = new Point(tx - D(1), (status.Height - block) / 2);
             statusHint.Location = new Point(tx, statusTitle.Bottom + D(4));
             statusMeta.Location = new Point(tx, statusHint.Bottom + D(4));
             status.Controls.Add(statusTitle);
             status.Controls.Add(statusHint);
-            if (st == RecState.Running) status.Controls.Add(statusMeta);
+            if (showMeta) status.Controls.Add(statusMeta);
             content.Controls.Add(status);
 
             int top = status.Bottom + D(16);
@@ -413,7 +432,7 @@ namespace Hindreel
         {
             Shortcut best = null;
             foreach (Shortcut s in app.Cfg.Shortcuts)
-                if (s.On && !s.Keys.IsEmpty && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
+                if (s.On && s.IsClip && !s.Keys.IsEmpty && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
             return best;
         }
 
@@ -561,34 +580,55 @@ namespace Hindreel
             Card card = new Card(sc);
             card.Bounds = new Rectangle(pad, head.Bottom + D(16), cw, D(250));
             content.Controls.Add(card);
-            Label lt = Ui.Text(L.T("length"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
-            lt.Location = new Point(D(20), D(20));
-            card.Controls.Add(lt);
-            string[] labels = new string[Presets.Length];
-            int sel = -1;
-            for (int i = 0; i < Presets.Length; i++)
+            Label at = Ui.Text(L.T("action"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
+            string[] kinds = { "clip", "record", "pause" };
+            Segmented kind = new Segmented(sc, new[] { L.T("actClip"), L.T("actRecord"), L.T("actPause") }, Math.Max(0, Array.IndexOf(kinds, editing.Kind)));
+            kind.Location = new Point(cw - D(20) - kind.Width, D(16));
+            at.Location = new Point(D(20), kind.Top + (kind.Height - at.PreferredHeight) / 2);
+            card.Controls.Add(at);
+            card.Controls.Add(kind);
+            kind.Changed += delegate
             {
-                labels[i] = L.Duration(Presets[i]);
-                if (Presets[i] == editing.Seconds) sel = i;
-            }
-            editPresets = new Segmented(sc, labels, sel);
-            editPresets.Location = new Point(D(20), lt.Bottom + D(12));
-            card.Controls.Add(editPresets);
-            editSeconds = new TextField(sc, editing.Seconds.ToString(), D(92));
-            editSeconds.Digits = true;
-            editSeconds.Location = new Point(cw - D(20) - editSeconds.Width, editPresets.Top - 1);
-            card.Controls.Add(editSeconds);
-            Label secs = Ui.Text(L.T("seconds"), Fonts.Body(12.5f * sc), p.Muted, p.Surface);
-            secs.Location = new Point(editSeconds.Left + D(2), lt.Top + (lt.PreferredHeight - secs.PreferredHeight) / 2);
-            card.Controls.Add(secs);
-            if (editPresets.Right > editSeconds.Left - D(12)) editSeconds.Top = editPresets.Bottom + D(10);
-            editPresets.Changed += delegate
-            {
-                editSeconds.Value = Presets[editPresets.SelectedIndex].ToString();
+                int v;
+                if (editSeconds != null && int.TryParse(editSeconds.Value, out v) && v >= 1 && v <= Settings.MaxSeconds) editing.Seconds = v;
+                if (editKeys != null) editing.Keys = editKeys.Value;
+                editing.Kind = kinds[kind.SelectedIndex];
+                Rebuild();
             };
-            card.Dividers.Add(Math.Max(editPresets.Bottom, editSeconds.Bottom) + D(20));
-
+            card.Dividers.Add(kind.Bottom + D(16));
+            editSeconds = null;
+            editPresets = null;
             int ky = card.Dividers[0] + D(20);
+            if (editing.IsClip)
+            {
+                Label lt = Ui.Text(L.T("length"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
+                lt.Location = new Point(D(20), card.Dividers[0] + D(20));
+                card.Controls.Add(lt);
+                string[] labels = new string[Presets.Length];
+                int sel = -1;
+                for (int i = 0; i < Presets.Length; i++)
+                {
+                    labels[i] = L.Duration(Presets[i]);
+                    if (Presets[i] == editing.Seconds) sel = i;
+                }
+                editPresets = new Segmented(sc, labels, sel);
+                editPresets.Location = new Point(D(20), lt.Bottom + D(12));
+                card.Controls.Add(editPresets);
+                editSeconds = new TextField(sc, editing.Seconds.ToString(), D(92));
+                editSeconds.Digits = true;
+                editSeconds.Location = new Point(cw - D(20) - editSeconds.Width, editPresets.Top - 1);
+                card.Controls.Add(editSeconds);
+                Label secs = Ui.Text(L.T("seconds"), Fonts.Body(12.5f * sc), p.Muted, p.Surface);
+                secs.Location = new Point(editSeconds.Left + D(2), lt.Top + (lt.PreferredHeight - secs.PreferredHeight) / 2);
+                card.Controls.Add(secs);
+                if (editPresets.Right > editSeconds.Left - D(12)) editSeconds.Top = editPresets.Bottom + D(10);
+                editPresets.Changed += delegate
+                {
+                    editSeconds.Value = Presets[editPresets.SelectedIndex].ToString();
+                };
+                card.Dividers.Add(Math.Max(editPresets.Bottom, editSeconds.Bottom) + D(20));
+                ky = card.Dividers[1] + D(20);
+            }
             Label kt = Ui.Text(L.T("keys"), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
             kt.Location = new Point(D(20), ky);
             card.Controls.Add(kt);
@@ -630,8 +670,8 @@ namespace Hindreel
 
         private void SaveEdit()
         {
-            int secs;
-            if (!int.TryParse(editSeconds.Value, out secs) || secs < 1 || secs > Settings.MaxSeconds)
+            int secs = editing.Seconds;
+            if (editing.IsClip && (!int.TryParse(editSeconds.Value, out secs) || secs < 1 || secs > Settings.MaxSeconds))
             {
                 editError.Text = L.T("lengthRange");
                 return;
@@ -648,7 +688,7 @@ namespace Hindreel
             editing.Keys = k;
             if (editIndex >= 0) app.Cfg.Shortcuts[editIndex] = editing;
             else app.Cfg.Shortcuts.Add(editing);
-            app.Cfg.Shortcuts.Sort(delegate(Shortcut a, Shortcut b) { return a.Seconds.CompareTo(b.Seconds); });
+            app.Cfg.Shortcuts.Sort(delegate(Shortcut a, Shortcut b) { return a.Order.CompareTo(b.Order); });
             Changed(true);
             Go(PageShortcuts);
         }
@@ -689,7 +729,7 @@ namespace Hindreel
         {
             Settings c = app.Cfg;
             if (screens == null) screens = Screens.List();
-            int[] hs = { D(64), D(64), D(64), D(64), D(70), D(64) };
+            int[] hs = { D(64), D(70), D(64), D(64), D(64), D(70), D(64) };
             Card card = Rows(top, hs);
             string[] scr = new string[Math.Max(1, screens.Count)];
             int si = 0;
@@ -708,16 +748,59 @@ namespace Hindreel
                 CaptureCard();
                 Rebuild();
             };
-            Row(card, 0, hs[0], L.T("screen"), null, screen, Color.Empty);
-            Row(card, Offset(hs, 1), hs[1], L.T("fps"), null, Seg(new[] { "30", "60" }, c.Fps == 30 ? 0 : 1, delegate(int i) { c.Fps = i == 0 ? 30 : 60; CaptureCard(); Rebuild(); }), Color.Empty);
+            string[] modes = { "screen", "window" };
+            Row(card, 0, hs[0], L.T("capture"), null, Seg(new[] { L.T("captureScreen"), L.T("captureWindow") }, c.WindowMode ? 1 : 0, delegate(int i)
+            {
+                c.CaptureMode = modes[i];
+                if (c.WindowMode && string.IsNullOrEmpty(c.WindowExe))
+                {
+                    WinInfo big = null;
+                    foreach (WinInfo wi in AppWindows.List())
+                        if (!wi.Minimized && (big == null || (long)wi.Width * wi.Height > (long)big.Width * big.Height)) big = wi;
+                    if (big != null) { c.WindowExe = big.Exe; c.WindowName = big.Name; }
+                }
+                CaptureCard();
+                Rebuild();
+            }), Color.Empty);
+            if (!c.WindowMode) Row(card, Offset(hs, 1), hs[1], L.T("screen"), null, screen, Color.Empty);
+            else
+            {
+                screen.Dispose();
+                List<WinInfo> wins = AppWindows.List();
+                List<string> labels = new List<string>();
+                List<WinInfo> map = new List<WinInfo>();
+                bool open = false;
+                foreach (WinInfo wi in wins) if (AppAudio.Key(wi.Exe) == AppAudio.Key(c.WindowExe)) open = true;
+                if (!open && c.WindowExe != "") { labels.Add(L.F("windowClosed", c.WindowName)); map.Add(null); }
+                int ws = 0;
+                foreach (WinInfo wi in wins)
+                {
+                    if (AppAudio.Key(wi.Exe) == AppAudio.Key(c.WindowExe)) ws = labels.Count;
+                    labels.Add(wi.Name);
+                    map.Add(wi);
+                }
+                if (labels.Count == 0) { labels.Add(L.T("noWindows")); map.Add(null); }
+                Choice wc = new Choice(sc, labels.ToArray(), ws, D(250));
+                wc.Changed += delegate
+                {
+                    WinInfo wi = map[wc.SelectedIndex];
+                    if (wi == null) return;
+                    c.WindowExe = wi.Exe;
+                    c.WindowName = wi.Name;
+                    CaptureCard();
+                    Rebuild();
+                };
+                Row(card, Offset(hs, 1), hs[1], L.T("window"), c.WindowExe == "" ? L.T("windowNone") : !open ? L.T("windowClosedHint") : null, wc, Color.Empty);
+            }
+            Row(card, Offset(hs, 2), hs[2], L.T("fps"), null, Seg(new[] { "30", "60" }, c.Fps == 30 ? 0 : 1, delegate(int i) { c.Fps = i == 0 ? 30 : 60; CaptureCard(); Rebuild(); }), Color.Empty);
             string[] q = { "low", "medium", "high", "max" };
-            Row(card, Offset(hs, 2), hs[2], L.T("quality"), null, Seg(new[] { L.T("qLow"), L.T("qMedium"), L.T("qHigh"), L.T("qMax") }, Array.IndexOf(q, c.Quality), delegate(int i) { c.Quality = q[i]; CaptureCard(); Rebuild(); }), Color.Empty);
+            Row(card, Offset(hs, 3), hs[3], L.T("quality"), null, Seg(new[] { L.T("qLow"), L.T("qMedium"), L.T("qHigh"), L.T("qMax") }, Array.IndexOf(q, c.Quality), delegate(int i) { c.Quality = q[i]; CaptureCard(); Rebuild(); }), Color.Empty);
             string[] r = { "native", "1080", "720" };
-            Row(card, Offset(hs, 3), hs[3], L.T("resolution"), null, Seg(new[] { L.T("resNative"), "1080p", "720p" }, Array.IndexOf(r, c.Resolution), delegate(int i) { c.Resolution = r[i]; CaptureCard(); Rebuild(); }), Color.Empty);
+            Row(card, Offset(hs, 4), hs[4], L.T("resolution"), null, Seg(new[] { L.T("resNative"), "1080p", "720p" }, Array.IndexOf(r, c.Resolution), delegate(int i) { c.Resolution = r[i]; CaptureCard(); Rebuild(); }), Color.Empty);
             string[] e = { "auto", "gpu", "cpu" };
             string now = app.State == RecState.Running ? L.F("encHint", app.Rec.EncoderName == "cpu" ? L.T("encoderCpu") : L.T("encoderGpu")) : null;
-            Row(card, Offset(hs, 4), hs[4], L.T("encoder"), now, Seg(new[] { L.T("encAuto"), L.T("encoderGpu"), L.T("encoderCpu") }, Array.IndexOf(e, c.Encoder), delegate(int i) { c.Encoder = e[i]; CaptureCard(); }), Color.Empty);
-            Row(card, Offset(hs, 5), hs[5], L.T("cursor"), null, Tog(c.Cursor, delegate(bool v) { c.Cursor = v; CaptureCard(); }), Color.Empty);
+            Row(card, Offset(hs, 5), hs[5], L.T("encoder"), now, Seg(new[] { L.T("encAuto"), L.T("encoderGpu"), L.T("encoderCpu") }, Array.IndexOf(e, c.Encoder), delegate(int i) { c.Encoder = e[i]; CaptureCard(); }), Color.Empty);
+            Row(card, Offset(hs, 6), hs[6], L.T("cursor"), null, Tog(c.Cursor, delegate(bool v) { c.Cursor = v; CaptureCard(); }), Color.Empty);
 
             long bytes = Estimate(c, cur);
             Label foot = Ui.Text(L.F("memoryUse", L.Size(bytes), L.Duration(c.BufferSeconds)) + (c.Resolution != "native" ? "  " + L.T("resHint") : ""), Fonts.Body(13f * sc), Theme.P.Muted, Theme.P.Bg);
@@ -747,7 +830,7 @@ namespace Hindreel
             Row(card, 0, hs[0], L.T("systemAudio"), L.T("systemAudioHint"), Tog(c.SystemAudio, delegate(bool v) { c.SystemAudio = v; CaptureCard(); Rebuild(); }), Color.Empty);
             Row(card, Offset(hs, 1), hs[1], L.T("device"), null, DeviceChoice(renderDevices, c.SystemDevice, c.SystemAudio, delegate(string id) { c.SystemDevice = id; CaptureCard(); }), Color.Empty);
             Row(card, Offset(hs, 2), hs[2], L.T("systemVolume"), null, Volume(c.SystemGain, 200, c.SystemAudio, delegate(int v) { c.SystemGain = v; }), Color.Empty);
-            PillButton apps = new PillButton(sc, L.T("choose"), false, delegate { AppSounds.Show(this, sc, app); Rebuild(); }, 34);
+            PillButton apps = new PillButton(sc, L.T("adjust"), false, delegate { AppSounds.Show(this, sc, app); Rebuild(); }, 34);
             apps.Enabled = c.SystemAudio && AppAudio.Supported;
             Row(card, Offset(hs, 3), hs[3], L.T("appSounds"), AppSounds.Hint(c), apps, Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("mic"), L.T("micHint"), Tog(c.Mic, delegate(bool v) { c.Mic = v; CaptureCard(); Rebuild(); }), Color.Empty);
@@ -802,6 +885,12 @@ namespace Hindreel
             Row(card, Offset(hs, 2), hs[2], L.T("nameAfterApp"), L.T("nameAfterAppHint"), Tog(c.NameAfterApp, delegate(bool v) { c.NameAfterApp = v; c.Save(); }), Color.Empty);
             Row(card, Offset(hs, 3), hs[3], L.T("sound"), null, Tog(c.Sound, delegate(bool v) { c.Sound = v; c.Save(); if (v) Chime.Play(true); }), Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("message"), null, Tog(c.Message, delegate(bool v) { c.Message = v; c.Save(); }), Color.Empty);
+            string free = app.SpaceText();
+            if (free.Length == 0) return;
+            Label foot = Ui.Text(L.Cap(free), Fonts.Body(13f * sc), Theme.P.Muted, Theme.P.Bg);
+            foot.MaximumSize = new Size(Cw - D(4), 0);
+            foot.Location = new Point(Pad + D(2), card.Bottom + D(14));
+            content.Controls.Add(foot);
         }
 
         private void PickClipFolder()
@@ -890,8 +979,9 @@ namespace Hindreel
             Label ff = Ui.Centered(L.T("ffCredit"), Fonts.Body(13f * sc), p.Muted, p.Bg, w - D(120), about.Bottom + D(26));
             ff.Left = D(60);
             content.Controls.Add(ff);
-            Label by = Ui.Centered(L.T("createdBy"), Fonts.Strong(13.5f * sc), p.Muted, p.Bg, w, content.Height - D(54));
-            content.Controls.Add(by);
+            NovaLink nova = new NovaLink(sc, "NovaFox", L.T("novaSub"));
+            nova.Location = new Point((w - nova.Width) / 2, content.Height - D(28) - nova.Height);
+            content.Controls.Add(nova);
         }
 
         protected override void Dispose(bool disposing)
@@ -1016,17 +1106,36 @@ namespace Hindreel
             if (divider && !Hot)
                 using (Pen pen = new Pen(p.Border, Math.Max(1f, (float)Math.Floor(Sc))))
                     g.DrawLine(pen, D(14), 0, Width - D(14), 0);
-            string badge = L.Duration(s.Seconds);
             Font bf = Fonts.Head(15f * Sc);
             RectangleF b = new RectangleF(D(14), (Height - D(40)) / 2f, D(76), D(40));
             using (GraphicsPath path = Icons.Rounded(b, 10 * Sc))
             using (SolidBrush br = new SolidBrush(s.On ? p.OrangeSoft : p.HoverFill))
                 g.FillPath(br, path);
-            TextRenderer.DrawText(g, badge, bf, Rectangle.Round(b), s.On ? p.Text : p.Faint,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            Color bc = s.On ? p.Text : p.Faint;
+            if (s.IsClip)
+                TextRenderer.DrawText(g, L.Duration(s.Seconds), bf, Rectangle.Round(b), bc,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            else if (s.Kind == "record")
+            {
+                Font rf = Fonts.Head(13f * Sc);
+                Size ts = TextRenderer.MeasureText(g, L.T("badgeRec"), rf, Size.Empty, TextFormatFlags.NoPadding);
+                float dd = D(10), gap = D(6), total = dd + gap + ts.Width;
+                float x0 = b.X + (b.Width - total) / 2f;
+                using (SolidBrush rb = new SolidBrush(s.On ? Color.FromArgb(0xE5, 0x48, 0x48) : p.Faint))
+                    g.FillEllipse(rb, x0, b.Y + (b.Height - dd) / 2f, dd, dd);
+                TextRenderer.DrawText(g, L.T("badgeRec"), rf, new Point((int)(x0 + dd + gap), (int)(b.Y + (b.Height - ts.Height) / 2f)), bc, TextFormatFlags.NoPadding);
+            }
+            else
+                using (SolidBrush pb = new SolidBrush(bc))
+                {
+                    float bw = D(5), bh = D(16), cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
+                    using (GraphicsPath l = Icons.Rounded(new RectangleF(cx - bw - D(2.5f), cy - bh / 2f, bw, bh), 2 * Sc)) g.FillPath(pb, l);
+                    using (GraphicsPath r = Icons.Rounded(new RectangleF(cx + D(2.5f), cy - bh / 2f, bw, bh), 2 * Sc)) g.FillPath(pb, r);
+                }
             int tx = (int)b.Right + D(16);
             int tw = Math.Max(D(40), (TextRight > 0 ? TextRight : Width) - tx);
-            TextRenderer.DrawText(g, L.Cap(L.F("saveLastN", L.Last(s.Seconds))), Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(14), tw, D(22)), s.On ? p.Text : p.Muted,
+            string title = s.IsClip ? L.Cap(L.F("saveLastN", L.Last(s.Seconds))) : L.T(s.Kind == "record" ? "kindRecord" : "kindPause");
+            TextRenderer.DrawText(g, title, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(14), tw, D(22)), s.On ? p.Text : p.Muted,
                 TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
             string keys = s.Keys.IsEmpty ? L.T("noKey") : s.Keys.Display();
             Color kc = p.Muted;

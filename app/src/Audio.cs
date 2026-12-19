@@ -168,7 +168,10 @@ namespace Hindreel
 
         public readonly string PipePath;
         public volatile float Level;
-        public volatile string[] Muted;
+        private volatile Dictionary<string, float> appGains;
+        private volatile bool replan;
+
+        public void SetGains(Dictionary<string, float> gains) { appGains = gains; replan = true; }
 
         public AudioSource(string label, int flow, string deviceId, float gain)
         {
@@ -203,6 +206,7 @@ namespace Hindreel
             public int Pid;
             public bool Exclude;
             public long LastData = -100000;
+            public float AppGain = 1f;
 
             public void Dispose()
             {
@@ -362,11 +366,12 @@ namespace Hindreel
                 while (!stop)
                 {
                     long now = clock.ElapsedMilliseconds;
+                    if (replan) { replan = false; nextPlan = 0; }
                     if (flow == AudioDevices.Render && now >= nextPlan)
                     {
                         nextPlan = now + 2000;
                         AppPlan plan = null;
-                        try { plan = AppAudio.Plan(Muted); }
+                        try { plan = AppAudio.Plan(appGains); }
                         catch (Exception ex) { Log.Warn("Audio " + label + ": " + ex.Message); }
                         string key = plan == null ? "S" : plan.Key;
                         if (key != planKey)
@@ -393,6 +398,7 @@ namespace Hindreel
                             }
                             Log.Info("Audio " + label + ": " + (planKey == "S" ? "all apps" : Describe(plan)));
                         }
+                        if (plan != null) foreach (Capture c in apps) c.AppGain = c.Exclude ? 1f : plan.GainOf(c.Pid);
                     }
                     if (planKey == "S")
                     {
@@ -553,8 +559,9 @@ namespace Hindreel
                 {
                     l = Sample(raw, f * stride, c);
                     r = ch > 1 ? Sample(raw, f * stride + bps, c) : l;
-                    l *= gain;
-                    r *= gain;
+                    float gg = gain * c.AppGain;
+                    l *= gg;
+                    r *= gg;
                     if (l > 1) l = 1; else if (l < -1) l = -1;
                     if (r > 1) r = 1; else if (r < -1) r = -1;
                 }

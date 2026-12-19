@@ -101,10 +101,10 @@ namespace Hindreel
             if (m != null) m.Gain = mic / 100f;
         }
 
-        public void SetMuted(string[] exes)
+        public void SetAppGains(Dictionary<string, float> gains)
         {
             AudioSource s = sysAudio;
-            if (s != null) s.Muted = exes;
+            if (s != null) s.SetGains(gains);
         }
 
         public float SystemLevel { get { AudioSource a = sysAudio; return a == null ? 0 : a.Level; } }
@@ -202,9 +202,30 @@ namespace Hindreel
             }
             string key = plans[0].Key;
             int level = levelKey == key && levelOk >= 0 ? Math.Min(levelOk, plans.Count - 1) : 0;
+            if (cfg.WindowMode) Watch(cfg, gen);
             while (!stopping && gen == generation)
             {
+                if (cfg.WindowMode)
+                {
+                    if (replanWin || AppWindows.Spot(AppWindows.Find(cfg.WindowExe)) != plans[0].Spot)
+                    {
+                        bool forced = replanWin;
+                        replanWin = false;
+                        switching = false;
+                        try
+                        {
+                            List<Plan> fresh = MakePlans(cfg);
+                            if (fresh.Count > 0) { plans = fresh; key = plans[0].Key; level = !forced && levelKey == key && levelOk >= 0 ? Math.Min(levelOk, plans.Count - 1) : 0; }
+                        }
+                        catch (Exception ex) { Log.Warn("Plan: " + ex.Message); }
+                        Raise();
+                    }
+                }
                 Plan plan = plans[level];
+                activeSpot = plan.Spot;
+                activeGfx = plan.Gfx;
+                activeHwnd = plan.Hwnd;
+                lastData = Environment.TickCount;
                 bool produced;
                 int code = RunOnce(cfg, plan, gen, out produced);
                 if (stopping || gen != generation) return;
@@ -213,6 +234,7 @@ namespace Hindreel
                     levelOk = level;
                     levelKey = key;
                     failures = 0;
+                    if (switching) { switching = false; continue; }
                     Log.Warn("FFmpeg stopped (" + code + "), restarting: " + LastError());
                     SetState(RecState.Starting, null);
                     Sleep(1500, gen);
@@ -232,6 +254,44 @@ namespace Hindreel
                 level = 0;
                 SetState(RecState.Starting, null);
             }
+        }
+
+        private void Watch(Settings cfg, int gen)
+        {
+            Thread t = new Thread(delegate()
+            {
+                string last = null;
+                int tick = 0;
+                while (!stopping && gen == generation)
+                {
+                    Sleep(200, gen);
+                    if (stopping || gen != generation || !cfg.WindowMode) return;
+                    if (activeGfx)
+                    {
+                        AppWindows.Nudge(new IntPtr(activeHwnd));
+                        if (Environment.TickCount - Interlocked.Read(ref lastData) > 5000)
+                        {
+                            lock (gfxBad) gfxBad.Add(activeHwnd);
+                            Log.Warn("Window " + cfg.WindowExe + " sends no frames, recording its area of the screen instead");
+                            switching = true;
+                            replanWin = true;
+                            lastData = Environment.TickCount;
+                            KillProcess();
+                            continue;
+                        }
+                    }
+                    if (++tick % 5 != 0) continue;
+                    string now = AppWindows.Spot(AppWindows.Find(cfg.WindowExe));
+                    if (now == activeSpot || now != last) { last = now; continue; }
+                    last = null;
+                    switching = true;
+                    Log.Info(now == "" ? "Window " + cfg.WindowExe + " closed or minimized, recording the screen" : "Window " + cfg.WindowExe + " moved or opened");
+                    KillProcess();
+                }
+            });
+            t.IsBackground = true;
+            t.Name = "Window watch";
+            t.Start();
         }
 
         private void Sleep(int ms, int gen)
@@ -259,7 +319,61 @@ namespace Hindreel
         private sealed class Plan
         {
             public string Name, Key, Args, Encoder;
+            public string Spot = "";
+            public long Hwnd;
+            public bool Gfx;
         }
+
+        public volatile bool WindowMissing;
+        private volatile string activeSpot = "";
+        private volatile bool switching;
+        private volatile bool activeGfx, replanWin;
+        private Recording rec;
+
+        public Recording Rec { get { return rec; } }
+
+        public string StartRecording(string folder, string format, string app)
+        {
+            lock (gate)
+            {
+                if (rec != null) return null;
+                long free = Space.Free(folder);
+                if (free >= 0 && free < Space.StartNeeds) return Space.Message(folder);
+                try { rec = new Recording(folder, format, app); }
+                catch (Exception ex)
+                {
+                    Log.Error("Recording start: " + ex.Message);
+                    return Space.IsFull(ex) ? Space.Message(folder) : ex.Message;
+                }
+            }
+            Log.Info("Recording started in " + folder);
+            Raise();
+            return null;
+        }
+
+        public void PauseRecording(bool on)
+        {
+            lock (gate) { if (rec == null) return; rec.SetPaused(on); }
+            Log.Info(on ? "Recording paused" : "Recording resumed");
+            Raise();
+        }
+
+        public ClipResult StopRecording()
+        {
+            Recording r;
+            lock (gate)
+            {
+                r = rec;
+                rec = null;
+                if (r != null) r.Close();
+            }
+            Raise();
+            if (r == null) return null;
+            Log.Info("Recording stopped after " + r.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
+            return r.Finish();
+        }
+        private long activeHwnd, lastData;
+        private readonly HashSet<long> gfxBad = new HashSet<long>();
 
         private List<Plan> MakePlans(Settings cfg)
         {
@@ -289,21 +403,80 @@ namespace Hindreel
             string src = "ddagrab=output_idx=" + scr.Output + ":framerate=" + fps + ":draw_mouse=" + (cfg.Cursor ? 1 : 0);
             string device = "-init_hw_device d3d11va=cb:" + scr.Adapter + " -filter_hw_device cb ";
             string key = scr.Device + "|" + w + "x" + h + "|" + fps + "|" + cfg.Encoder + "|" + cfg.Quality;
-
-            foreach (string e in encs)
-                if (!scale && e != "intel")
-                    plans.Add(MakePlan(e + " direct", key, device, src, EncoderArgs(e, kbps, fps), e));
-            foreach (string e in encs)
+            string spot = "";
+            string gfx = null;
+            long hw = 0;
+            WindowMissing = false;
+            if (cfg.WindowMode)
             {
-                string down = src + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=nv12";
-                plans.Add(MakePlan(e + " copy", key, device, down, EncoderArgs(e, kbps, fps), e));
+                WinInfo win = AppWindows.Find(cfg.WindowExe);
+                ScreenInfo on = null;
+                RECT cut = new RECT();
+                if (win != null && !win.Minimized)
+                {
+                    long bestArea = 0;
+                    foreach (ScreenInfo si in Screens.List())
+                    {
+                        int l = Math.Max(si.Bounds.Left, win.Rect.Left), t = Math.Max(si.Bounds.Top, win.Rect.Top);
+                        int r = Math.Min(si.Bounds.Right, win.Rect.Right), b = Math.Min(si.Bounds.Bottom, win.Rect.Bottom);
+                        long area = r > l && b > t ? (long)(r - l) * (b - t) : 0;
+                        if (area > bestArea) { bestArea = area; on = si; cut.Left = l; cut.Top = t; cut.Right = r; cut.Bottom = b; }
+                    }
+                }
+                if (on == null || cut.Width < 64 || cut.Height < 64) WindowMissing = true;
+                else
+                {
+                    spot = AppWindows.Spot(win);
+                    hw = win.Hwnd.ToInt64();
+                    bool bad;
+                    lock (gfxBad) bad = gfxBad.Contains(hw);
+                    if (!bad && Ffmpeg.HasFilter("gfxcapture"))
+                        gfx = "gfxcapture=hwnd=" + hw + ":max_framerate=" + fps + ":capture_cursor=" + (cfg.Cursor ? 1 : 0) + ":width=-2:height=-2:resize_mode=scale_aspect,fps=" + fps;
+                    scr = on;
+                    w = Math.Max(2, cut.Width / 2 * 2);
+                    h = Math.Max(2, cut.Height / 2 * 2);
+                    scale = target > 0 && h > target;
+                    if (scale)
+                    {
+                        w = Math.Max(2, (int)Math.Round(w * (double)target / h / 2) * 2);
+                        h = target;
+                    }
+                    factor = Math.Pow((double)w * h * fps / (1920.0 * 1080 * 60), 0.75);
+                    kbps = (int)Math.Max(1500, Math.Round(baseRate * 1000 * Math.Max(0.3, factor)));
+                    int cw = Math.Max(2, cut.Width / 2 * 2), ch = Math.Max(2, cut.Height / 2 * 2);
+                    src = "ddagrab=output_idx=" + on.Output + ":framerate=" + fps + ":draw_mouse=" + (cfg.Cursor ? 1 : 0) +
+                        ":offset_x=" + (cut.Left - on.Bounds.Left) + ":offset_y=" + (cut.Top - on.Bounds.Top) + ":video_size=" + cw + "x" + ch;
+                    device = "-init_hw_device d3d11va=cb:" + on.Adapter + " -filter_hw_device cb ";
+                    key = "window|" + AppAudio.Key(cfg.WindowExe) + "|" + on.Device + "|" + cut.Left + "," + cut.Top + "|" + w + "x" + h + "|" + fps + "|" + cfg.Encoder + "|" + cfg.Quality;
+                    Log.Info("Capturing window " + cfg.WindowExe + " at " + cut.Left + "," + cut.Top + " (" + cw + " x " + ch + ") on " + on.Device);
+                }
             }
-            if (cfg.Encoder != "gpu" || encs.Count == 0)
+
+            List<string> sources = new List<string>();
+            if (gfx != null) sources.Add(gfx);
+            sources.Add(src);
+            foreach (string s in sources)
             {
-                string cpu = src + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=yuv420p";
-                plans.Add(MakePlan("cpu", key, device, cpu, EncoderArgs("cpu", kbps, fps), "cpu"));
+                bool isGfx = s == gfx;
+                string tag = isGfx ? "window " : cfg.WindowMode && spot != "" ? "area " : "";
+                int first = plans.Count;
+                foreach (string e in encs)
+                    if (!scale && e != "intel")
+                        plans.Add(MakePlan(tag + e + " direct", key, device, s, EncoderArgs(e, kbps, fps), e));
+                foreach (string e in encs)
+                {
+                    string down = s + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=nv12";
+                    plans.Add(MakePlan(tag + e + " copy", key, device, down, EncoderArgs(e, kbps, fps), e));
+                }
+                if (cfg.Encoder != "gpu" || encs.Count == 0)
+                {
+                    string cpu = s + ",hwdownload,format=bgra" + (scale ? ",scale=" + w + ":" + h + ":flags=bilinear" : "") + ",format=yuv420p";
+                    plans.Add(MakePlan(tag + "cpu", key, device, cpu, EncoderArgs("cpu", kbps, fps), "cpu"));
+                }
+                for (int i = first; i < plans.Count; i++) plans[i].Gfx = isGfx;
             }
             Detail = w + " x " + h + ", " + fps + " fps, " + (kbps / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbit/s";
+            foreach (Plan pl in plans) { pl.Spot = spot; pl.Hwnd = hw; }
             return plans;
         }
 
@@ -348,7 +521,7 @@ namespace Hindreel
             if (cfg.SystemAudio)
             {
                 sysAudio = new AudioSource("system", AudioDevices.Render, cfg.SystemDevice, cfg.SystemGain / 100f);
-                sysAudio.Muted = cfg.MutedExes;
+                sysAudio.SetGains(cfg.AppGains);
                 a.Append("-f f32le -ar 48000 -ac 2 -i \"").Append(sysAudio.PipePath).Append("\" ");
                 inputs++;
             }
@@ -423,6 +596,7 @@ namespace Hindreel
                 {
                     int n = stdout.Read(buf, have, buf.Length - have);
                     if (n <= 0) break;
+                    lastData = Environment.TickCount;
                     have += n;
                     int used = Parse(buf, have, mySession);
                     if (used < have) Buffer.BlockCopy(buf, used, buf, 0, have - used);
@@ -509,6 +683,13 @@ namespace Hindreel
                             current.Append(buf, i, 188);
                             bytesHeld += (current.Blocks.Count - before) * (long)Chunk.BlockSize;
                         }
+                        if (rec != null)
+                        {
+                            byte[] pat, pmt;
+                            headers.TryGetValue(mySession * 2, out pat);
+                            headers.TryGetValue(mySession * 2 + 1, out pmt);
+                            rec.Packet(buf, i, key, mySession, pat, pmt);
+                        }
                     }
                 }
                 i += 188;
@@ -556,6 +737,23 @@ namespace Hindreel
             }
             r.Seconds = Math.Min(seconds, (now - pick[0].Key.Time) / 1000.0);
             string tmpDir = Path.Combine(Program.DataDir, "tmp");
+            long need = 0;
+            foreach (KeyValuePair<Chunk, int> kv in pick) need += kv.Value;
+            need += 64L * 1024 * 1024;
+            bool same = Space.SameDrive(tmpDir, folder);
+            long tmpFree = Space.Free(Program.DataDir), outFree = Space.Free(folder);
+            if (same ? (tmpFree >= 0 && tmpFree < need * 2) : (tmpFree >= 0 && tmpFree < need))
+            {
+                r.Error = Space.Message(Program.DataDir);
+                Log.Warn("Clip not saved, low space on " + Space.Drive(Program.DataDir));
+                return r;
+            }
+            if (!same && outFree >= 0 && outFree < need)
+            {
+                r.Error = Space.Message(folder);
+                Log.Warn("Clip not saved, low space on " + Space.Drive(folder));
+                return r;
+            }
             Directory.CreateDirectory(tmpDir);
             List<string> parts = new List<string>();
             try
@@ -606,7 +804,9 @@ namespace Hindreel
                 if (code != 0 || !File.Exists(path))
                 {
                     Log.Error("Save failed (" + code + "): " + err.ToString().Trim());
-                    r.Error = L.T("errSave");
+                    try { if (File.Exists(path)) File.Delete(path); } catch { }
+                    string e = err.ToString();
+                    r.Error = e.IndexOf("No space left", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("not enough space", StringComparison.OrdinalIgnoreCase) >= 0 ? Space.Message(folder) : L.T("errSave");
                     return r;
                 }
                 r.Path = path;
@@ -618,7 +818,7 @@ namespace Hindreel
             catch (Exception ex)
             {
                 Log.Error("Save: " + ex);
-                r.Error = ex.Message;
+                r.Error = Space.IsFull(ex) ? Space.Message(Program.DataDir) : ex.Message;
                 return r;
             }
             finally

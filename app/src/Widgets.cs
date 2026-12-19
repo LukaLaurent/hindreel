@@ -472,8 +472,12 @@ namespace Hindreel
 
     internal sealed class IconButton : Painted
     {
-        private readonly Glyphs glyph;
+        private Glyphs glyph;
+        private bool active;
         private readonly bool danger;
+
+        public Glyphs Glyph { get { return glyph; } set { glyph = value; Invalidate(); } }
+        public bool Active { get { return active; } set { active = value; Invalidate(); } }
 
         public IconButton(float sc, Glyphs glyph, string tip, bool danger, EventHandler click) : base(sc)
         {
@@ -501,11 +505,11 @@ namespace Hindreel
             Graphics g = Prepare(e);
             Palette p = Theme.P;
             RectangleF r = new RectangleF(0, 0, Width - 1, Height - 1);
-            if (Hover)
+            if (Hover || active)
                 using (GraphicsPath path = Icons.Rounded(r, 9 * Sc))
-                using (SolidBrush br = new SolidBrush(p.HoverFill))
+                using (SolidBrush br = new SolidBrush(active ? p.OrangeSoft : p.HoverFill))
                     g.FillPath(br, path);
-            Color c = Hover ? (danger ? p.Danger : p.Text) : p.Muted;
+            Color c = active ? p.Text : Hover ? (danger ? p.Danger : p.Text) : p.Muted;
             float s = D(20);
             Icons.Draw(g, glyph, new RectangleF((Width - s) / 2f, (Height - s) / 2f, s, s), c, 1.7f * Sc);
             if (ShowRing) Ring(g, RectangleF.Inflate(r, -1, -1), 9 * Sc);

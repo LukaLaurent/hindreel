@@ -14,6 +14,7 @@ namespace Hindreel
         public static int SelfTest(string mode)
         {
             if (mode == "install") return InstallTest();
+            if (mode == "recover") { foreach (string dir in Hindreel.Recording.Leftovers(Settings.Load().ClipFolder)) { ClipResult rc = Hindreel.Recording.Recover(dir, Settings.Load().ClipFolder); Console.WriteLine("Recovered: " + (rc.Error ?? rc.Path) + " " + rc.Seconds.ToString("0.0") + " s"); } return 0; }
             Settings cfg = Settings.Load();
             if (mode.Contains("mic")) cfg.Mic = true;
             if (mode.Contains("nosys")) cfg.SystemAudio = false;
@@ -21,6 +22,7 @@ namespace Hindreel
             if (mode.Contains("720")) cfg.Resolution = "720";
             if (mode.Contains("cpu")) cfg.Encoder = "cpu";
             if (mode.Contains("30fps")) cfg.Fps = 30;
+            if (mode.Contains("window")) { cfg.CaptureMode = "window"; cfg.WindowExe = Environment.GetEnvironmentVariable("HINDREEL_WINDOW") ?? "notepad.exe"; }
             int wait = mode.Contains("long") ? 20 : 8;
             Console.WriteLine("FFmpeg: " + Ffmpeg.Exe + " " + Ffmpeg.Version);
             foreach (ScreenInfo s in Screens.List())
@@ -43,12 +45,29 @@ namespace Hindreel
             for (int i = 0; i < wait; i++)
             {
                 Thread.Sleep(1000);
+                if (mode.Contains("window")) Console.WriteLine("window missing=" + rec.WindowMissing + " " + rec.Detail);
                 Console.WriteLine(string.Format("t={0}s buffered={1:0.0}s mem={2}KB sys={3:0.00} mic={4:0.00}", i + 1, rec.BufferedSeconds, rec.MemoryBytes / 1024, rec.SystemLevel, rec.MicLevel));
             }
             me.Refresh();
             Console.WriteLine("Host CPU over " + wait + " s: " + ((me.TotalProcessorTime - cpu0).TotalMilliseconds / (wait * 10.0 * Environment.ProcessorCount)).ToString("0.00") + " %");
             string folder = Path.Combine(Program.DataDir, "selftest-clips");
-            ClipResult r = rec.Save(5, folder, mode.Contains("mkv") ? "mkv" : "mp4", ActiveApp.Name() ?? "Test");
+            if (mode.Contains("record"))
+            {
+                Console.WriteLine("Start: " + (rec.StartRecording(folder, "mp4", "RecTest") ?? "ok"));
+                Thread.Sleep(4000);
+                rec.PauseRecording(true);
+                Thread.Sleep(2000);
+                rec.PauseRecording(false);
+                rec.Restart(cfg);
+                sw.Restart();
+                while (rec.State != RecState.Running && sw.ElapsedMilliseconds < 20000) Thread.Sleep(100);
+                Thread.Sleep(3000);
+                Console.WriteLine("Recorded " + rec.Rec.Seconds.ToString("0.0") + " s, " + rec.Rec.Bytes / 1024 + " KB, parts " + rec.Rec.Parts.Count + ", free " + Space.Free(folder) / 1048576 + " MB on " + Space.Drive(folder));
+                ClipResult rr = rec.StopRecording();
+                Console.WriteLine("Recording: " + (rr.Error ?? rr.Path) + " " + rr.Seconds.ToString("0.0") + " s " + rr.Bytes / 1024 + " KB");
+                Console.WriteLine("Leftovers: " + Hindreel.Recording.Leftovers(folder).Count);
+                Console.WriteLine("Space message: " + Space.Message(folder));
+            }            ClipResult r = rec.Save(5, folder, mode.Contains("mkv") ? "mkv" : "mp4", ActiveApp.Name() ?? "Test");
             Console.WriteLine("Save: " + (r.Error ?? r.Path) + " " + r.Seconds.ToString("0.0") + " s " + r.Bytes / 1024 + " KB");
             if (mode.Contains("restart"))
             {
@@ -108,7 +127,21 @@ namespace Hindreel
                     app.FakeState = RecState.Paused;
                     Shot(app, MainForm.PageHome, 0, pre + "home-paused.png");
                     app.FakeState = RecState.Running;
-                    using (Bitmap b = Osd.Render(L.F("osdSaved", "30 s"), true, 1.5f)) b.Save(pre + "osd.png", ImageFormat.Png);
+                    app.FakeRecording = 1;
+                    Shot(app, MainForm.PageHome, 0, pre + "home-rec.png");
+                    app.FakeRecording = 2;
+                    Shot(app, MainForm.PageHome, 0, pre + "home-recpaused.png");
+                    app.FakeRecording = 0;
+                    app.Cfg.CaptureMode = "window";
+                    app.Cfg.WindowExe = "Valorant.exe";
+                    app.Cfg.WindowName = "Valorant";
+                    Shot(app, MainForm.PageSettings, 1, pre + "settings-window.png");
+                    app.Cfg.CaptureMode = "screen";
+                    Shot(app, MainForm.PageHome, 0, pre + "hover-home.png", true);
+                    Shot(app, MainForm.PageShortcuts, 0, pre + "hover-shortcuts.png", true);
+                    for (int s = 0; s < 4; s++) Shot(app, MainForm.PageSettings, s, pre + "hover-settings-" + s + ".png", true);
+                    Shot(app, MainForm.PageAbout, 0, pre + "hover-about.png", true);
+                    using (Form d = AppSounds.Build(1f, app, AppSounds.Sample())) { ForceHover(d); Snap(d, pre + "hover-appsounds.png"); }                    using (Bitmap b = Osd.Render(L.F("osdSaved", "30 s"), true, 1.5f)) b.Save(pre + "osd.png", ImageFormat.Png);
                     using (Bitmap b = Osd.Render(L.T("osdFailed"), false, 1.5f)) b.Save(pre + "osd-failed.png", ImageFormat.Png);
                     using (WelcomeForm w = new WelcomeForm(app.Cfg)) Snap(w, pre + "welcome.png");
                     using (Form d = AppSounds.Build(1f, app, AppSounds.Sample())) Snap(d, pre + "appsounds.png");
@@ -117,7 +150,7 @@ namespace Hindreel
                 }
             }
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
-            Mark[] marks = { Mark.Ready, Mark.Saving, Mark.Off, Mark.Problem };
+            Mark[] marks = { Mark.Ready, Mark.Saving, Mark.Off, Mark.Problem, Mark.Recording, Mark.RecPaused };
             using (Bitmap sheet = new Bitmap(360, marks.Length * 140))
             using (Graphics g = Graphics.FromImage(sheet))
             {
@@ -137,11 +170,36 @@ namespace Hindreel
 
         private static void Shot(TrayApp app, int page, int sub, string path)
         {
+            Shot(app, page, sub, path, false);
+        }
+
+        private static void Shot(TrayApp app, int page, int sub, string path, bool hover)
+        {
             using (MainForm f = new MainForm(app, page))
             {
                 f.SettingsSection = sub;
                 f.Rebuild();
+                if (hover) ForceHover(f);
                 Snap(f, path);
+            }
+        }
+
+        private static void ForceHover(Control root)
+        {
+            System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            foreach (Control c in root.Controls)
+            {
+                for (Type t = c.GetType(); t != null; t = t.BaseType)
+                {
+                    if (t == typeof(Painted)) t.GetField("Hover", bf).SetValue(c, true);
+                    if (t == typeof(HoverRow))
+                    {
+                        t.GetField("hot", bf).SetValue(c, true);
+                        c.BackColor = Theme.P.Surface2;
+                    }
+                }
+                c.Invalidate();
+                ForceHover(c);
             }
         }
 
