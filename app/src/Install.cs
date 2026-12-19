@@ -96,6 +96,7 @@ namespace Hindreel
             string ff = Path.Combine(Program.DataDir, "ffmpeg");
             if (Directory.Exists(ff)) CopyDir(ff, Path.Combine(Path.Combine(target, "data"), "ffmpeg"), false);
             string settings = Path.Combine(Program.DataDir, "settings.json");
+            Directory.CreateDirectory(Path.Combine(target, "data"));
             string dst = Path.Combine(Path.Combine(target, "data"), "settings.json");
             if (File.Exists(settings) && !File.Exists(dst)) File.Copy(settings, dst);
             ClearWebMark(target);
