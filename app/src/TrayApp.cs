@@ -1,0 +1,464 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace Hindreel
+{
+    internal sealed class ClipFile
+    {
+        public string Path;
+        public DateTime Time;
+        public long Bytes;
+    }
+
+    internal sealed class TrayApp : ApplicationContext
+    {
+        public readonly Settings Cfg;
+        public readonly Recorder Rec = new Recorder();
+        public RecState FakeState = RecState.Running;
+        private readonly bool preview;
+        private readonly Control invoker;
+        private NotifyIcon tray;
+        private ContextMenuStrip menu;
+        private Icon trayIcon;
+        private Mark trayMark = (Mark)(-1);
+        private Hindreel.MainForm window;
+        private HotkeyWindow hotkeys;
+        private Osd osd;
+        private bool exiting;
+        private int pendingRefresh, saving;
+        private System.Windows.Forms.Timer restartTimer, memTimer;
+        private CancellationTokenSource download;
+
+        public bool DownloadBusy { get; private set; }
+        public double DownloadProgress { get; private set; }
+        public string DownloadError { get; private set; }
+        public event Action ClipsChanged;
+
+        public TrayApp(bool showWindow, bool preview)
+        {
+            this.preview = preview;
+            invoker = new Control();
+            invoker.CreateControl();
+            Cfg = Settings.Load();
+            L.Lang = Cfg.Language;
+            Theme.Apply(Cfg.Theme);
+            if (preview) return;
+
+            Rec.Changed += Notify;
+            menu = new ContextMenuStrip();
+            menu.ShowImageMargin = false;
+            menu.Padding = new Padding(2, 4, 2, 4);
+            menu.Opening += delegate { BuildMenu(); };
+            BuildMenu();
+            tray = new NotifyIcon();
+            tray.ContextMenuStrip = menu;
+            tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) OpenWindow(); };
+            UpdateTray();
+            tray.Visible = true;
+
+            hotkeys = new HotkeyWindow();
+            hotkeys.Pressed += OnHotkey;
+            ApplyHotkeys();
+            osd = new Osd();
+
+            restartTimer = new System.Windows.Forms.Timer();
+            restartTimer.Interval = 700;
+            restartTimer.Tick += delegate { restartTimer.Stop(); StartEngine(); };
+            memTimer = new System.Windows.Forms.Timer();
+            memTimer.Interval = 60000;
+            memTimer.Tick += delegate { TrimMemory(); };
+            memTimer.Start();
+
+            if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
+            SystemEvents.UserPreferenceChanged += OnUserPreference;
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            SystemEvents.PowerModeChanged += OnPower;
+            Log.Info("Started, version " + Program.Version);
+            Install.RefreshShortcuts();
+            ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+            if (showWindow) Post(OpenWindow);
+            else Program.CloseSplash();
+        }
+
+        public void Post(Action a)
+        {
+            try { if (!invoker.IsDisposed) invoker.BeginInvoke(a); }
+            catch { }
+        }
+
+        public RecState State { get { return preview ? FakeState : Rec.State; } }
+        public bool Preview { get { return preview; } }
+        public bool Saving { get { return saving > 0; } }
+
+        private void StartEngine()
+        {
+            Rec.KeepSeconds = Cfg.BufferSeconds;
+            Rec.Restart(Cfg);
+        }
+
+        public void RestartSoon()
+        {
+            if (preview) return;
+            Rec.KeepSeconds = Cfg.BufferSeconds;
+            restartTimer.Stop();
+            restartTimer.Start();
+        }
+
+        private void TrimMemory()
+        {
+            try
+            {
+                GC.Collect();
+                Native.SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
+            }
+            catch { }
+        }
+
+        public void Notify()
+        {
+            if (Interlocked.Exchange(ref pendingRefresh, 1) == 1) return;
+            Post(delegate
+            {
+                Interlocked.Exchange(ref pendingRefresh, 0);
+                UpdateTray();
+                if (window != null && !window.IsDisposed) window.RefreshState();
+            });
+        }
+
+        public Mark CurrentMark
+        {
+            get
+            {
+                if (Saving) return Mark.Saving;
+                RecState s = State;
+                if (s == RecState.Running) return Mark.Ready;
+                if (s == RecState.Failed || s == RecState.NoFfmpeg) return Mark.Problem;
+                return Mark.Off;
+            }
+        }
+
+        private void UpdateTray()
+        {
+            if (tray == null) return;
+            Mark m = CurrentMark;
+            if (m != trayMark)
+            {
+                trayMark = m;
+                Icon old = trayIcon;
+                trayIcon = Icons.MakeIcon(Math.Max(16, SystemInformation.SmallIconSize.Width), m);
+                tray.Icon = trayIcon;
+                if (old != null) old.Dispose();
+            }
+            string tip = "Hindreel\n" + StatusTitle();
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        }
+
+        public string StatusTitle()
+        {
+            switch (State)
+            {
+                case RecState.Running: return L.T("stRunning");
+                case RecState.Paused: return L.T("stPaused");
+                case RecState.NoFfmpeg: return L.T("stNoFfmpeg");
+                case RecState.Failed: return L.T("stFailed");
+                default: return L.T("stStarting");
+            }
+        }
+
+        public string StatusHint()
+        {
+            switch (State)
+            {
+                case RecState.Running:
+                    Shortcut best = null;
+                    foreach (Shortcut s in Cfg.Shortcuts)
+                        if (s.On && !s.Keys.IsEmpty && !s.Taken && (best == null || Math.Abs(s.Seconds - 30) < Math.Abs(best.Seconds - 30))) best = s;
+                    return best == null ? L.T("hintRunningNoKey") : L.F("hintRunning", best.Keys.Display(), L.Last(best.Seconds));
+                case RecState.Paused: return L.T("hintPaused");
+                case RecState.NoFfmpeg: return L.T("hintNoFfmpeg");
+                case RecState.Failed: return Rec.Error ?? L.T("errCapture");
+                default: return L.T("hintStarting");
+            }
+        }
+
+        public void ApplyHotkeys()
+        {
+            if (hotkeys == null) return;
+            hotkeys.Clear();
+            HashSet<string> used = new HashSet<string>();
+            for (int i = 0; i < Cfg.Shortcuts.Count; i++)
+            {
+                Shortcut s = Cfg.Shortcuts[i];
+                s.Taken = false;
+                if (!s.On || s.Keys.IsEmpty) continue;
+                string k = s.Keys.Serialize();
+                if (used.Contains(k)) continue;
+                used.Add(k);
+                if (!hotkeys.Register(i + 1, s.Keys))
+                {
+                    s.Taken = true;
+                    Log.Warn("Shortcut " + s.Keys.Serialize() + " is used by another app");
+                }
+            }
+        }
+
+        public void SuspendHotkeys(bool off)
+        {
+            if (hotkeys == null) return;
+            if (off) hotkeys.Clear(); else ApplyHotkeys();
+        }
+
+        private void OnHotkey(int id)
+        {
+            if (id < 1 || id > Cfg.Shortcuts.Count) return;
+            SaveClip(Cfg.Shortcuts[id - 1].Seconds);
+        }
+
+        public void SaveClip(int seconds)
+        {
+            if (State != RecState.Running)
+            {
+                Show(false, L.T("errNotRunning"));
+                return;
+            }
+            string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
+            MonitorInfo mon = Monitors.OfForeground();
+            Interlocked.Increment(ref saving);
+            UpdateTray();
+            string folder = Cfg.ClipFolder, format = Cfg.Format;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ClipResult r = Rec.Save(seconds, folder, format, app);
+                Interlocked.Decrement(ref saving);
+                Post(delegate
+                {
+                    UpdateTray();
+                    if (r.Error == null) Show(true, L.F("osdSaved", L.Duration(r.Seconds)), mon);
+                    else Show(false, L.T("osdFailed") + ". " + r.Error, mon);
+                    Action h = ClipsChanged;
+                    if (h != null) h();
+                });
+            });
+        }
+
+        private void Show(bool ok, string text) { Show(ok, text, Monitors.OfForeground()); }
+
+        private void Show(bool ok, string text, MonitorInfo mon)
+        {
+            if (Cfg.Sound) Chime.Play(ok);
+            if (Cfg.Message && osd != null) osd.Flash(text, ok, mon);
+        }
+
+        public List<ClipFile> Clips(int max)
+        {
+            List<ClipFile> list = new List<ClipFile>();
+            try
+            {
+                DirectoryInfo d = new DirectoryInfo(Cfg.ClipFolder);
+                if (!d.Exists) return list;
+                foreach (FileInfo f in d.GetFiles())
+                {
+                    string ext = f.Extension.ToLowerInvariant();
+                    if (ext != ".mp4" && ext != ".mkv") continue;
+                    ClipFile c = new ClipFile();
+                    c.Path = f.FullName;
+                    c.Time = f.LastWriteTime;
+                    c.Bytes = f.Length;
+                    list.Add(c);
+                }
+            }
+            catch (Exception ex) { Log.Warn("Clips: " + ex.Message); }
+            list.Sort(delegate(ClipFile a, ClipFile b) { return b.Time.CompareTo(a.Time); });
+            if (list.Count > max) list.RemoveRange(max, list.Count - max);
+            return list;
+        }
+
+        public void DeleteClip(string path)
+        {
+            try
+            {
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                string t = Thumbs.For(path);
+                if (File.Exists(t)) File.Delete(t);
+                Log.Info("Deleted " + path);
+            }
+            catch (Exception ex) { Log.Warn("Delete: " + ex.Message); }
+            Action h = ClipsChanged;
+            if (h != null) h();
+        }
+
+        public void TogglePause()
+        {
+            Cfg.Paused = !Cfg.Paused;
+            Cfg.Save();
+            Log.Info(Cfg.Paused ? "Paused" : "Resumed");
+            ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+        }
+
+        public void StartDownload()
+        {
+            if (DownloadBusy) return;
+            DownloadBusy = true;
+            DownloadError = null;
+            DownloadProgress = 0;
+            download = new CancellationTokenSource();
+            CancellationToken token = download.Token;
+            Notify();
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    Ffmpeg.Download(delegate(double p) { DownloadProgress = p; Notify(); }, token);
+                    if (Ffmpeg.Blocked(Ffmpeg.LocalPath)) DownloadError = L.T("ffBlocked");
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    Log.Error("FFmpeg download: " + ex.Message);
+                    DownloadError = ex.Message;
+                }
+                DownloadBusy = false;
+                Notify();
+                if (DownloadError == null && Ffmpeg.Ready) StartEngine();
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        public void PickFfmpeg(IWin32Window owner)
+        {
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Filter = "ffmpeg.exe|ffmpeg.exe";
+                d.Title = "FFmpeg";
+                if (d.ShowDialog(owner) != DialogResult.OK) return;
+                Cfg.FfmpegPath = d.FileName;
+                Cfg.Save();
+                Ffmpeg.Forget();
+                Log.Info("FFmpeg chosen: " + d.FileName);
+                ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
+            }
+        }
+
+        private void BuildMenu()
+        {
+            Palette p = Theme.P;
+            MonitorInfo mon = Monitors.AtCursor();
+            float px = 14f * (mon == null ? 1f : mon.Dpi / 96f);
+            menu.Items.Clear();
+            menu.Font = Fonts.Body(px);
+            menu.Renderer = new MenuRenderer();
+            menu.BackColor = p.Surface;
+            ToolStripMenuItem title = new ToolStripMenuItem("Hindreel");
+            title.Enabled = false;
+            title.Font = Fonts.Strong(px);
+            menu.Items.Add(title);
+            menu.Items.Add(new ToolStripSeparator());
+            List<int> seen = new List<int>();
+            foreach (Shortcut s in Cfg.Shortcuts)
+            {
+                if (!s.On || seen.Contains(s.Seconds)) continue;
+                seen.Add(s.Seconds);
+                int secs = s.Seconds;
+                ToolStripMenuItem it = new ToolStripMenuItem(L.Cap(L.F("menuSave", L.Last(secs))), null, delegate { SaveClip(secs); });
+                it.Enabled = State == RecState.Running;
+                if (!s.Keys.IsEmpty) it.ShortcutKeyDisplayString = s.Keys.Display();
+                menu.Items.Add(it);
+            }
+            if (seen.Count > 0) menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem(L.T(Cfg.Paused ? "resume" : "pause"), null, delegate { TogglePause(); }));
+            menu.Items.Add(new ToolStripMenuItem(L.T("menuFolder"), null, delegate { OpenFolder(); }));
+            menu.Items.Add(new ToolStripMenuItem(L.T("menuOpen"), null, delegate { OpenWindow(); }));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem(L.T("menuQuit"), null, delegate { ExitApp(); }));
+        }
+
+        public void OpenFolder()
+        {
+            try { Directory.CreateDirectory(Cfg.ClipFolder); } catch { }
+            Program.OpenPath(Cfg.ClipFolder);
+        }
+
+        public void OpenWindow()
+        {
+            if (exiting) return;
+            if (window != null && !window.IsDisposed)
+            {
+                if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+                window.Activate();
+                return;
+            }
+            window = new Hindreel.MainForm(this, Hindreel.MainForm.PageHome);
+            window.FormClosed += delegate { window = null; TrimMemory(); };
+            window.Show();
+            window.Activate();
+            Program.CloseSplash();
+        }
+
+        public void SetLanguage(string lang)
+        {
+            Cfg.Language = lang;
+            L.Lang = lang;
+            Cfg.Save();
+            UpdateTray();
+            if (window != null) window.Rebuild();
+        }
+
+        public void SetTheme(string theme)
+        {
+            Cfg.Theme = theme;
+            Cfg.Save();
+            Theme.Apply(theme);
+            if (window != null) window.Rebuild();
+        }
+
+        private void OnUserPreference(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (Cfg.Theme != "system") return;
+            Post(delegate
+            {
+                bool dark = Theme.SystemIsDark();
+                if (dark == Theme.P.Dark) return;
+                Theme.Apply("system");
+                if (window != null) window.Rebuild();
+            });
+        }
+
+        private void OnDisplayChanged(object sender, EventArgs e)
+        {
+            Log.Info("Display settings changed");
+            Post(RestartSoon);
+        }
+
+        private void OnPower(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume)
+            {
+                Log.Info("Resumed from sleep");
+                Post(RestartSoon);
+            }
+        }
+
+        public void ExitApp()
+        {
+            if (exiting) return;
+            exiting = true;
+            Log.Info("Quit");
+            try { SystemEvents.UserPreferenceChanged -= OnUserPreference; } catch { }
+            try { SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; } catch { }
+            try { SystemEvents.PowerModeChanged -= OnPower; } catch { }
+            if (window != null && !window.IsDisposed) window.Close();
+            if (tray != null) { tray.Visible = false; tray.Dispose(); }
+            if (hotkeys != null) hotkeys.Dispose();
+            if (download != null) download.Cancel();
+            Rec.Dispose();
+            ExitThread();
+        }
+    }
+}
