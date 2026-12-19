@@ -60,7 +60,7 @@ Free, no account, no ads. Your clips never leave your PC.
 
 **What's new in this version**
 
-Record full videos too, with shortcuts to start, stop and pause. Capture one window instead of the whole screen. A volume mixer for each app, so your music can be quieter or left out. Hindreel now watches the free space on your drive and stops a recording safely before it fills up.
+Record full videos too, with shortcuts to start, stop and pause. Capture one window instead of the whole screen. A volume mixer for each app, so your music can be quieter or left out. Hindreel now watches the free space on your drive and stops a recording safely before it fills up. An optional 3 second countdown before a recording starts or resumes.
 
 **Product features**
 
@@ -102,7 +102,7 @@ Gratuit, sans compte, sans publicité. Vos clips ne quittent jamais votre PC.
 
 **Nouveautés de cette version**
 
-Filmez aussi des vidéos complètes, avec des raccourcis pour démarrer, arrêter et mettre en pause. Capturez une seule fenêtre au lieu de tout l'écran. Un mélangeur de volume pour chaque appli, pour baisser votre musique ou la laisser de côté. Hindreel surveille l'espace libre sur votre disque et arrête un enregistrement proprement avant qu'il soit plein.
+Filmez aussi des vidéos complètes, avec des raccourcis pour démarrer, arrêter et mettre en pause. Capturez une seule fenêtre au lieu de tout l'écran. Un mélangeur de volume pour chaque appli, pour baisser votre musique ou la laisser de côté. Hindreel surveille l'espace libre sur votre disque et arrête un enregistrement proprement avant qu'il soit plein. Un compte à rebours de 3 secondes en option avant qu'un enregistrement démarre ou reprenne.
 
 **Fonctionnalités**
 

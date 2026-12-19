@@ -258,8 +258,64 @@ namespace Hindreel
             return t >= 3600 ? string.Format("{0}:{1:00}:{2:00}", t / 3600, t / 60 % 60, t % 60) : string.Format("{0:00}:{1:00}", t / 60, t % 60);
         }
 
+        private System.Windows.Forms.Timer countTimer;
+        private int countLeft;
+        private Action countDone;
+        private string countKey;
+
+        public bool CountingDown { get { return countTimer != null && countTimer.Enabled; } }
+
+        private void Lead(string key, Action act)
+        {
+            CancelCount();
+            if (Cfg.Countdown)
+            {
+                countLeft = 3;
+                countDone = act;
+                countKey = key;
+                if (countTimer == null)
+                {
+                    countTimer = new System.Windows.Forms.Timer();
+                    countTimer.Interval = 1000;
+                    countTimer.Tick += delegate
+                    {
+                        countLeft--;
+                        if (countLeft > 0) { Show(true, L.F(countKey, countLeft), Monitors.OfForeground(), false); return; }
+                        countTimer.Stop();
+                        Action a = countDone;
+                        countDone = null;
+                        if (a != null) a();
+                    };
+                }
+                Show(true, L.F(key, countLeft), Monitors.OfForeground(), Cfg.Sound);
+                countTimer.Start();
+                Notify();
+                return;
+            }
+            if (Cfg.Sound)
+            {
+                Chime.Play(true);
+                System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+                t.Interval = 550;
+                t.Tick += delegate { t.Stop(); t.Dispose(); act(); };
+                t.Start();
+                return;
+            }
+            act();
+        }
+
+        private bool CancelCount()
+        {
+            if (!CountingDown) return false;
+            countTimer.Stop();
+            countDone = null;
+            Notify();
+            return true;
+        }
+
         public void ToggleRecording()
         {
+            if (CancelCount() && !Recording) { Show(false, L.T("osdCancelled"), Monitors.OfForeground(), false); return; }
             if (Recording) StopRecording(null);
             else StartRecording();
         }
@@ -279,29 +335,45 @@ namespace Hindreel
                 return;
             }
             string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
-            string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
-            if (err != null)
+            Lead("osdRecIn", delegate
             {
-                Show(false, L.T("osdRecFailed") + ". " + err);
-                return;
-            }
-            recWarned = false;
-            recTimer.Start();
-            Show(true, L.T("osdRecStarted"));
-            Notify();
+                if (Recording) return;
+                string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
+                if (err != null)
+                {
+                    Show(false, L.T("osdRecFailed") + ". " + err);
+                    return;
+                }
+                recWarned = false;
+                recTimer.Start();
+                Show(true, L.T("osdRecStarted"), Monitors.OfForeground(), false);
+                Notify();
+            });
         }
 
         public void ToggleRecordingPause()
         {
             if (!Recording) return;
-            bool on = !RecPaused;
-            Rec.PauseRecording(on);
-            Show(true, L.T(on ? "osdRecPaused" : "osdRecResumed"));
-            Notify();
+            if (CancelCount()) { Show(false, L.T("osdRecPaused"), Monitors.OfForeground(), false); return; }
+            if (!RecPaused)
+            {
+                Rec.PauseRecording(true);
+                Show(true, L.T("osdRecPaused"));
+                Notify();
+                return;
+            }
+            Lead("osdResumeIn", delegate
+            {
+                if (!Recording || !RecPaused) return;
+                Rec.PauseRecording(false);
+                Show(true, L.T("osdRecResumed"), Monitors.OfForeground(), false);
+                Notify();
+            });
         }
 
         public void StopRecording(string why)
         {
+            CancelCount();
             if (!Recording) return;
             recTimer.Stop();
             MonitorInfo mon = Monitors.OfForeground();
@@ -395,7 +467,12 @@ namespace Hindreel
 
         private void Show(bool ok, string text, MonitorInfo mon)
         {
-            if (Cfg.Sound) Chime.Play(ok);
+            Show(ok, text, mon, Cfg.Sound);
+        }
+
+        private void Show(bool ok, string text, MonitorInfo mon, bool sound)
+        {
+            if (sound) Chime.Play(ok);
             if (Cfg.Message && osd != null) osd.Flash(text, ok, mon);
         }
 

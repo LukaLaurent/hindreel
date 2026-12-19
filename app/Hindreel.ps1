@@ -3871,7 +3871,11 @@ namespace Hindreel
             { "kindRecord", new[] { "Start or stop recording", "Démarrer ou arrêter l'enregistrement" } },
             { "kindPause", new[] { "Pause or resume recording", "Mettre en pause ou reprendre" } },
             { "badgeRec", new[] { "REC", "REC" } },            { "captureScreen", new[] { "Screen", "Écran" } },
-            { "captureWindow", new[] { "Window", "Fenêtre" } },
+            { "countdown", new[] { "Countdown before recording", "Compte à rebours" } },
+            { "countdownHint", new[] { "3 seconds before a recording starts or resumes", "3 secondes avant qu'un enregistrement démarre ou reprenne" } },
+            { "osdRecIn", new[] { "Recording in {0}", "Enregistrement dans {0}" } },
+            { "osdResumeIn", new[] { "Resuming in {0}", "Reprise dans {0}" } },
+            { "osdCancelled", new[] { "Recording cancelled", "Enregistrement annulé" } },            { "captureWindow", new[] { "Window", "Fenêtre" } },
             { "window", new[] { "Window", "Fenêtre" } },
             { "windowClosed", new[] { "{0} (closed)", "{0} (fermée)" } },
             { "windowClosedHint", new[] { "Closed, the screen is recorded until it opens", "Fermée, l'écran est enregistré en attendant" } },
@@ -4154,7 +4158,7 @@ namespace Hindreel
         private string Signature()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang).Append(app.Recording).Append(app.RecPaused).Append(app.Saving);
+            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang).Append(app.Recording).Append(app.RecPaused).Append(app.Saving).Append(app.CountingDown);
             return sb.ToString();
         }
 
@@ -4307,7 +4311,7 @@ namespace Hindreel
             }
             else if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
             {
-                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T("record"), false, delegate { app.StartRecording(); }, 36));
+                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T(app.CountingDown ? "cancel" : "record"), false, delegate { app.ToggleRecording(); }, 36));
                 acts.Add(new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36));
             }
             int ax = cw - D(22);
@@ -4862,7 +4866,7 @@ namespace Hindreel
         private void BuildClips(int top)
         {
             Settings c = app.Cfg;
-            int[] hs = { D(76), D(76), D(76), D(64), D(64) };
+            int[] hs = { D(76), D(76), D(76), D(64), D(64), D(76) };
             Card card = Rows(top, hs);
             Pane folderBox = new Pane();
             folderBox.BackColor = Theme.P.Surface;
@@ -4878,6 +4882,7 @@ namespace Hindreel
             Row(card, Offset(hs, 2), hs[2], L.T("nameAfterApp"), L.T("nameAfterAppHint"), Tog(c.NameAfterApp, delegate(bool v) { c.NameAfterApp = v; c.Save(); }), Color.Empty);
             Row(card, Offset(hs, 3), hs[3], L.T("sound"), null, Tog(c.Sound, delegate(bool v) { c.Sound = v; c.Save(); if (v) Chime.Play(true); }), Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("message"), null, Tog(c.Message, delegate(bool v) { c.Message = v; c.Save(); }), Color.Empty);
+            Row(card, Offset(hs, 5), hs[5], L.T("countdown"), L.T("countdownHint"), Tog(c.Countdown, delegate(bool v) { c.Countdown = v; c.Save(); }), Color.Empty);
             string free = app.SpaceText();
             if (free.Length == 0) return;
             Label foot = Ui.Text(L.Cap(free), Fonts.Body(13f * sc), Theme.P.Muted, Theme.P.Bg);
@@ -5180,6 +5185,9 @@ namespace Hindreel
 
     internal static class Native
     {
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool GetDiskFreeSpaceEx(string dir, out ulong available, out ulong total, out ulong free);
 
@@ -5362,7 +5370,7 @@ namespace Hindreel
             frame = Render(text, ok, sc);
             at.X = m.Work.Left + (m.Work.Width - frame.Width) / 2;
             at.Y = m.Work.Bottom - frame.Height - (int)(48 * sc);
-            if (!IsHandleCreated) CreateHandle();
+            if (!IsHandleCreated) { CreateHandle(); try { Native.SetWindowDisplayAffinity(Handle, 0x11); } catch { } }
             alpha = fadingIn ? alpha : 0;
             fadingIn = true;
             hold = 1600;
@@ -5550,7 +5558,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Hindreel")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
 
 namespace Hindreel
 {
@@ -7148,7 +7156,7 @@ namespace Hindreel
         public bool Cursor = true;
         public bool SystemAudio = true;
         public string SystemDevice = "";
-        public bool Mic;
+        public bool Mic = true;
         public string MicDevice = "";
         public int MicGain = 100;
         public int SystemGain = 100;
@@ -7157,7 +7165,8 @@ namespace Hindreel
         public string Folder = "";
         public string Format = "mp4";
         public bool NameAfterApp = true;
-        public bool Sound = true;
+        public bool Sound;
+        public bool Countdown;
         public bool Message = true;
         public bool StartWithWindows;
         public bool Paused;
@@ -7287,6 +7296,7 @@ namespace Hindreel
                         s.Format = Pick(o.Str("format"), s.Format, "mp4", "mkv");
                         s.NameAfterApp = o.Bool("nameAfterApp", s.NameAfterApp);
                         s.Sound = o.Bool("sound", s.Sound);
+                        s.Countdown = o.Bool("countdown", s.Countdown);
                         s.Message = o.Bool("message", s.Message);
                         s.StartWithWindows = o.Bool("startup", s.StartWithWindows);
                         s.Paused = o.Bool("paused", s.Paused);
@@ -7326,7 +7336,7 @@ namespace Hindreel
                 o.Put("captureMode", CaptureMode).Put("windowExe", WindowExe).Put("windowName", WindowName);
                 o.Put("screen", Screen).Put("fps", Fps).Put("quality", Quality).Put("resolution", Resolution).Put("encoder", Encoder).Put("cursor", Cursor);
                 o.Put("systemAudio", SystemAudio).Put("systemDevice", SystemDevice).Put("mic", Mic).Put("micDevice", MicDevice).Put("micGain", MicGain).Put("systemGain", SystemGain).Put("separateTracks", SeparateTracks);
-                o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("message", Message);
+                o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("countdown", Countdown).Put("message", Message);
                 o.Put("startup", StartWithWindows).Put("paused", Paused).Put("ffmpeg", FfmpegPath).Put("language", Language).Put("theme", Theme);
                 string tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, Json.Write(o), new UTF8Encoding(false));
@@ -7762,8 +7772,64 @@ namespace Hindreel
             return t >= 3600 ? string.Format("{0}:{1:00}:{2:00}", t / 3600, t / 60 % 60, t % 60) : string.Format("{0:00}:{1:00}", t / 60, t % 60);
         }
 
+        private System.Windows.Forms.Timer countTimer;
+        private int countLeft;
+        private Action countDone;
+        private string countKey;
+
+        public bool CountingDown { get { return countTimer != null && countTimer.Enabled; } }
+
+        private void Lead(string key, Action act)
+        {
+            CancelCount();
+            if (Cfg.Countdown)
+            {
+                countLeft = 3;
+                countDone = act;
+                countKey = key;
+                if (countTimer == null)
+                {
+                    countTimer = new System.Windows.Forms.Timer();
+                    countTimer.Interval = 1000;
+                    countTimer.Tick += delegate
+                    {
+                        countLeft--;
+                        if (countLeft > 0) { Show(true, L.F(countKey, countLeft), Monitors.OfForeground(), false); return; }
+                        countTimer.Stop();
+                        Action a = countDone;
+                        countDone = null;
+                        if (a != null) a();
+                    };
+                }
+                Show(true, L.F(key, countLeft), Monitors.OfForeground(), Cfg.Sound);
+                countTimer.Start();
+                Notify();
+                return;
+            }
+            if (Cfg.Sound)
+            {
+                Chime.Play(true);
+                System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+                t.Interval = 550;
+                t.Tick += delegate { t.Stop(); t.Dispose(); act(); };
+                t.Start();
+                return;
+            }
+            act();
+        }
+
+        private bool CancelCount()
+        {
+            if (!CountingDown) return false;
+            countTimer.Stop();
+            countDone = null;
+            Notify();
+            return true;
+        }
+
         public void ToggleRecording()
         {
+            if (CancelCount() && !Recording) { Show(false, L.T("osdCancelled"), Monitors.OfForeground(), false); return; }
             if (Recording) StopRecording(null);
             else StartRecording();
         }
@@ -7783,29 +7849,45 @@ namespace Hindreel
                 return;
             }
             string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
-            string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
-            if (err != null)
+            Lead("osdRecIn", delegate
             {
-                Show(false, L.T("osdRecFailed") + ". " + err);
-                return;
-            }
-            recWarned = false;
-            recTimer.Start();
-            Show(true, L.T("osdRecStarted"));
-            Notify();
+                if (Recording) return;
+                string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
+                if (err != null)
+                {
+                    Show(false, L.T("osdRecFailed") + ". " + err);
+                    return;
+                }
+                recWarned = false;
+                recTimer.Start();
+                Show(true, L.T("osdRecStarted"), Monitors.OfForeground(), false);
+                Notify();
+            });
         }
 
         public void ToggleRecordingPause()
         {
             if (!Recording) return;
-            bool on = !RecPaused;
-            Rec.PauseRecording(on);
-            Show(true, L.T(on ? "osdRecPaused" : "osdRecResumed"));
-            Notify();
+            if (CancelCount()) { Show(false, L.T("osdRecPaused"), Monitors.OfForeground(), false); return; }
+            if (!RecPaused)
+            {
+                Rec.PauseRecording(true);
+                Show(true, L.T("osdRecPaused"));
+                Notify();
+                return;
+            }
+            Lead("osdResumeIn", delegate
+            {
+                if (!Recording || !RecPaused) return;
+                Rec.PauseRecording(false);
+                Show(true, L.T("osdRecResumed"), Monitors.OfForeground(), false);
+                Notify();
+            });
         }
 
         public void StopRecording(string why)
         {
+            CancelCount();
             if (!Recording) return;
             recTimer.Stop();
             MonitorInfo mon = Monitors.OfForeground();
@@ -7899,7 +7981,12 @@ namespace Hindreel
 
         private void Show(bool ok, string text, MonitorInfo mon)
         {
-            if (Cfg.Sound) Chime.Play(ok);
+            Show(ok, text, mon, Cfg.Sound);
+        }
+
+        private void Show(bool ok, string text, MonitorInfo mon, bool sound)
+        {
+            if (sound) Chime.Play(ok);
             if (Cfg.Message && osd != null) osd.Flash(text, ok, mon);
         }
 

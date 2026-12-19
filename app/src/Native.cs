@@ -38,6 +38,9 @@ namespace Hindreel
 
     internal static class Native
     {
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool GetDiskFreeSpaceEx(string dir, out ulong available, out ulong total, out ulong free);
 

@@ -44,7 +44,7 @@ namespace Hindreel
             frame = Render(text, ok, sc);
             at.X = m.Work.Left + (m.Work.Width - frame.Width) / 2;
             at.Y = m.Work.Bottom - frame.Height - (int)(48 * sc);
-            if (!IsHandleCreated) CreateHandle();
+            if (!IsHandleCreated) { CreateHandle(); try { Native.SetWindowDisplayAffinity(Handle, 0x11); } catch { } }
             alpha = fadingIn ? alpha : 0;
             fadingIn = true;
             hold = 1600;

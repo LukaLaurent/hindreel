@@ -161,7 +161,7 @@ namespace Hindreel
         private string Signature()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang).Append(app.Recording).Append(app.RecPaused).Append(app.Saving);
+            sb.Append(app.State).Append(app.DownloadBusy).Append(app.DownloadError).Append(app.Cfg.Paused).Append(L.Lang).Append(app.Recording).Append(app.RecPaused).Append(app.Saving).Append(app.CountingDown);
             return sb.ToString();
         }
 
@@ -314,7 +314,7 @@ namespace Hindreel
             }
             else if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
             {
-                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T("record"), false, delegate { app.StartRecording(); }, 36));
+                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T(app.CountingDown ? "cancel" : "record"), false, delegate { app.ToggleRecording(); }, 36));
                 acts.Add(new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36));
             }
             int ax = cw - D(22);
@@ -869,7 +869,7 @@ namespace Hindreel
         private void BuildClips(int top)
         {
             Settings c = app.Cfg;
-            int[] hs = { D(76), D(76), D(76), D(64), D(64) };
+            int[] hs = { D(76), D(76), D(76), D(64), D(64), D(76) };
             Card card = Rows(top, hs);
             Pane folderBox = new Pane();
             folderBox.BackColor = Theme.P.Surface;
@@ -885,6 +885,7 @@ namespace Hindreel
             Row(card, Offset(hs, 2), hs[2], L.T("nameAfterApp"), L.T("nameAfterAppHint"), Tog(c.NameAfterApp, delegate(bool v) { c.NameAfterApp = v; c.Save(); }), Color.Empty);
             Row(card, Offset(hs, 3), hs[3], L.T("sound"), null, Tog(c.Sound, delegate(bool v) { c.Sound = v; c.Save(); if (v) Chime.Play(true); }), Color.Empty);
             Row(card, Offset(hs, 4), hs[4], L.T("message"), null, Tog(c.Message, delegate(bool v) { c.Message = v; c.Save(); }), Color.Empty);
+            Row(card, Offset(hs, 5), hs[5], L.T("countdown"), L.T("countdownHint"), Tog(c.Countdown, delegate(bool v) { c.Countdown = v; c.Save(); }), Color.Empty);
             string free = app.SpaceText();
             if (free.Length == 0) return;
             Label foot = Ui.Text(L.Cap(free), Fonts.Body(13f * sc), Theme.P.Muted, Theme.P.Bg);

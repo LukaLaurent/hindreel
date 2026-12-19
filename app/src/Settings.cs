@@ -55,7 +55,7 @@ namespace Hindreel
         public bool Cursor = true;
         public bool SystemAudio = true;
         public string SystemDevice = "";
-        public bool Mic;
+        public bool Mic = true;
         public string MicDevice = "";
         public int MicGain = 100;
         public int SystemGain = 100;
@@ -64,7 +64,8 @@ namespace Hindreel
         public string Folder = "";
         public string Format = "mp4";
         public bool NameAfterApp = true;
-        public bool Sound = true;
+        public bool Sound;
+        public bool Countdown;
         public bool Message = true;
         public bool StartWithWindows;
         public bool Paused;
@@ -194,6 +195,7 @@ namespace Hindreel
                         s.Format = Pick(o.Str("format"), s.Format, "mp4", "mkv");
                         s.NameAfterApp = o.Bool("nameAfterApp", s.NameAfterApp);
                         s.Sound = o.Bool("sound", s.Sound);
+                        s.Countdown = o.Bool("countdown", s.Countdown);
                         s.Message = o.Bool("message", s.Message);
                         s.StartWithWindows = o.Bool("startup", s.StartWithWindows);
                         s.Paused = o.Bool("paused", s.Paused);
@@ -233,7 +235,7 @@ namespace Hindreel
                 o.Put("captureMode", CaptureMode).Put("windowExe", WindowExe).Put("windowName", WindowName);
                 o.Put("screen", Screen).Put("fps", Fps).Put("quality", Quality).Put("resolution", Resolution).Put("encoder", Encoder).Put("cursor", Cursor);
                 o.Put("systemAudio", SystemAudio).Put("systemDevice", SystemDevice).Put("mic", Mic).Put("micDevice", MicDevice).Put("micGain", MicGain).Put("systemGain", SystemGain).Put("separateTracks", SeparateTracks);
-                o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("message", Message);
+                o.Put("folder", Folder).Put("format", Format).Put("nameAfterApp", NameAfterApp).Put("sound", Sound).Put("countdown", Countdown).Put("message", Message);
                 o.Put("startup", StartWithWindows).Put("paused", Paused).Put("ffmpeg", FfmpegPath).Put("language", Language).Put("theme", Theme);
                 string tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, Json.Write(o), new UTF8Encoding(false));
