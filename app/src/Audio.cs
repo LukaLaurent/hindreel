@@ -189,7 +189,7 @@ namespace Hindreel
             thread.Priority = ThreadPriority.AboveNormal;
         }
 
-        public void Start() { thread.Start(); }
+        public void Start() { try { if (!stop && (thread.ThreadState & System.Threading.ThreadState.Unstarted) != 0) thread.Start(); } catch { } }
 
         private sealed class Capture : IDisposable
         {
@@ -600,7 +600,7 @@ namespace Hindreel
         {
             stop = true;
             try { pipe.Dispose(); } catch { }
-            thread.Join(1500);
+            try { if ((thread.ThreadState & System.Threading.ThreadState.Unstarted) == 0) thread.Join(1500); } catch { }
         }
     }
 }

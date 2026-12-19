@@ -329,13 +329,18 @@ namespace Hindreel
                 Cfg.Save();
                 ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
             }
-            else if (State != RecState.Running && State != RecState.Starting)
+            else if (State == RecState.Starting)
+            {
+                Show(false, L.T("osdNotReady"));
+                return;
+            }
+            else if (State != RecState.Running)
             {
                 Show(false, L.T("errNotRunning"));
                 return;
             }
             string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
-            Lead("osdRecIn", delegate
+            Lead("osdRecIn", delegate { WhenReady(delegate
             {
                 if (Recording) return;
                 string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
@@ -348,7 +353,25 @@ namespace Hindreel
                 recTimer.Start();
                 Show(true, L.T("osdRecStarted"), Monitors.OfForeground(), false);
                 Notify();
-            });
+            }); });
+        }
+
+        private void WhenReady(Action act)
+        {
+            if (State == RecState.Running) { act(); return; }
+            int waited = 0;
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 250;
+            t.Tick += delegate
+            {
+                waited += 250;
+                if (State == RecState.Running) { t.Stop(); t.Dispose(); act(); return; }
+                if (waited < 20000 && State != RecState.Failed && !Cfg.Paused) return;
+                t.Stop();
+                t.Dispose();
+                Show(false, L.T("osdRecFailed") + ". " + L.T("osdNotReady"), Monitors.OfForeground(), false);
+            };
+            t.Start();
         }
 
         public void ToggleRecordingPause()

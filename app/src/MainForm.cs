@@ -314,7 +314,7 @@ namespace Hindreel
             }
             else if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
             {
-                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T(app.CountingDown ? "cancel" : "record"), false, delegate { app.ToggleRecording(); }, 36));
+                if (st == RecState.Running || st == RecState.Paused || app.CountingDown) acts.Add(new PillButton(sc, L.T(app.CountingDown ? "cancel" : "record"), false, delegate { app.ToggleRecording(); }, 36));
                 acts.Add(new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36));
             }
             int ax = cw - D(22);

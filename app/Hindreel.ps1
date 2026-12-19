@@ -1048,7 +1048,7 @@ namespace Hindreel
             thread.Priority = ThreadPriority.AboveNormal;
         }
 
-        public void Start() { thread.Start(); }
+        public void Start() { try { if (!stop && (thread.ThreadState & System.Threading.ThreadState.Unstarted) != 0) thread.Start(); } catch { } }
 
         private sealed class Capture : IDisposable
         {
@@ -1459,7 +1459,7 @@ namespace Hindreel
         {
             stop = true;
             try { pipe.Dispose(); } catch { }
-            thread.Join(1500);
+            try { if ((thread.ThreadState & System.Threading.ThreadState.Unstarted) == 0) thread.Join(1500); } catch { }
         }
     }
 }
@@ -3876,6 +3876,7 @@ namespace Hindreel
             { "osdRecIn", new[] { "Recording in {0}", "Enregistrement dans {0}" } },
             { "osdResumeIn", new[] { "Resuming in {0}", "Reprise dans {0}" } },
             { "osdCancelled", new[] { "Recording cancelled", "Enregistrement annulé" } },            { "captureWindow", new[] { "Window", "Fenêtre" } },
+            { "osdNotReady", new[] { "The screen is not ready yet", "L'écran n'est pas encore prêt" } },
             { "window", new[] { "Window", "Fenêtre" } },
             { "windowClosed", new[] { "{0} (closed)", "{0} (fermée)" } },
             { "windowClosedHint", new[] { "Closed, the screen is recorded until it opens", "Fermée, l'écran est enregistré en attendant" } },
@@ -4311,7 +4312,7 @@ namespace Hindreel
             }
             else if (st == RecState.Running || st == RecState.Paused || st == RecState.Starting || st == RecState.Failed)
             {
-                if (st != RecState.Failed) acts.Add(new PillButton(sc, L.T(app.CountingDown ? "cancel" : "record"), false, delegate { app.ToggleRecording(); }, 36));
+                if (st == RecState.Running || st == RecState.Paused || app.CountingDown) acts.Add(new PillButton(sc, L.T(app.CountingDown ? "cancel" : "record"), false, delegate { app.ToggleRecording(); }, 36));
                 acts.Add(new PillButton(sc, L.T(app.Cfg.Paused ? "resume" : "pause"), app.Cfg.Paused, delegate { app.TogglePause(); }, 36));
             }
             int ax = cw - D(22);
@@ -5558,7 +5559,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Hindreel")]
-[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyVersion("1.3.2.0")]
 
 namespace Hindreel
 {
@@ -6017,8 +6018,10 @@ namespace Hindreel
                 try { p.WaitForExit(3000); } catch { }
                 try { p.Dispose(); } catch { }
             }
-            if (sysAudio != null) { sysAudio.Dispose(); sysAudio = null; }
-            if (micAudio != null) { micAudio.Dispose(); micAudio = null; }
+            AudioSource s = Interlocked.Exchange(ref sysAudio, null);
+            AudioSource m = Interlocked.Exchange(ref micAudio, null);
+            if (s != null) try { s.Dispose(); } catch (Exception ex) { Log.Warn("Audio stop: " + ex.Message); }
+            if (m != null) try { m.Dispose(); } catch (Exception ex) { Log.Warn("Audio stop: " + ex.Message); }
         }
 
         private void Loop(Settings cfg, int gen)
@@ -6415,8 +6418,16 @@ namespace Hindreel
             proc = p;
             try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
             p.BeginErrorReadLine();
-            if (sysAudio != null) sysAudio.Start();
-            if (micAudio != null) micAudio.Start();
+            AudioSource sa = sysAudio, ma = micAudio;
+            if (sa != null) sa.Start();
+            if (ma != null) ma.Start();
+            Process watched = p;
+            System.Threading.Timer guard = new System.Threading.Timer(delegate
+            {
+                if (current != null || stopping || gen != generation) return;
+                Log.Warn("Capture mode " + plan.Name + " gave no picture after 20 s, trying again");
+                try { if (!watched.HasExited) watched.Kill(); } catch { }
+            }, null, 20000, System.Threading.Timeout.Infinite);
             lock (gate)
             {
                 session++;
@@ -6449,6 +6460,7 @@ namespace Hindreel
                 }
             }
             catch (Exception ex) { if (!stopping) Log.Warn("Read: " + ex.Message); }
+            guard.Dispose();
             int code = -1;
             try
             {
@@ -7843,13 +7855,18 @@ namespace Hindreel
                 Cfg.Save();
                 ThreadPool.QueueUserWorkItem(delegate { StartEngine(); });
             }
-            else if (State != RecState.Running && State != RecState.Starting)
+            else if (State == RecState.Starting)
+            {
+                Show(false, L.T("osdNotReady"));
+                return;
+            }
+            else if (State != RecState.Running)
             {
                 Show(false, L.T("errNotRunning"));
                 return;
             }
             string app = Cfg.NameAfterApp ? ActiveApp.Name() : null;
-            Lead("osdRecIn", delegate
+            Lead("osdRecIn", delegate { WhenReady(delegate
             {
                 if (Recording) return;
                 string err = Rec.StartRecording(Cfg.ClipFolder, Cfg.Format, app);
@@ -7862,7 +7879,25 @@ namespace Hindreel
                 recTimer.Start();
                 Show(true, L.T("osdRecStarted"), Monitors.OfForeground(), false);
                 Notify();
-            });
+            }); });
+        }
+
+        private void WhenReady(Action act)
+        {
+            if (State == RecState.Running) { act(); return; }
+            int waited = 0;
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 250;
+            t.Tick += delegate
+            {
+                waited += 250;
+                if (State == RecState.Running) { t.Stop(); t.Dispose(); act(); return; }
+                if (waited < 20000 && State != RecState.Failed && !Cfg.Paused) return;
+                t.Stop();
+                t.Dispose();
+                Show(false, L.T("osdRecFailed") + ". " + L.T("osdNotReady"), Monitors.OfForeground(), false);
+            };
+            t.Start();
         }
 
         public void ToggleRecordingPause()

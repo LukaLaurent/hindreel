@@ -151,6 +151,7 @@ namespace Hindreel
             { "osdRecIn", new[] { "Recording in {0}", "Enregistrement dans {0}" } },
             { "osdResumeIn", new[] { "Resuming in {0}", "Reprise dans {0}" } },
             { "osdCancelled", new[] { "Recording cancelled", "Enregistrement annulé" } },            { "captureWindow", new[] { "Window", "Fenêtre" } },
+            { "osdNotReady", new[] { "The screen is not ready yet", "L'écran n'est pas encore prêt" } },
             { "window", new[] { "Window", "Fenêtre" } },
             { "windowClosed", new[] { "{0} (closed)", "{0} (fermée)" } },
             { "windowClosedHint", new[] { "Closed, the screen is recorded until it opens", "Fermée, l'écran est enregistré en attendant" } },

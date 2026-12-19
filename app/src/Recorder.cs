@@ -179,8 +179,10 @@ namespace Hindreel
                 try { p.WaitForExit(3000); } catch { }
                 try { p.Dispose(); } catch { }
             }
-            if (sysAudio != null) { sysAudio.Dispose(); sysAudio = null; }
-            if (micAudio != null) { micAudio.Dispose(); micAudio = null; }
+            AudioSource s = Interlocked.Exchange(ref sysAudio, null);
+            AudioSource m = Interlocked.Exchange(ref micAudio, null);
+            if (s != null) try { s.Dispose(); } catch (Exception ex) { Log.Warn("Audio stop: " + ex.Message); }
+            if (m != null) try { m.Dispose(); } catch (Exception ex) { Log.Warn("Audio stop: " + ex.Message); }
         }
 
         private void Loop(Settings cfg, int gen)
@@ -577,8 +579,16 @@ namespace Hindreel
             proc = p;
             try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
             p.BeginErrorReadLine();
-            if (sysAudio != null) sysAudio.Start();
-            if (micAudio != null) micAudio.Start();
+            AudioSource sa = sysAudio, ma = micAudio;
+            if (sa != null) sa.Start();
+            if (ma != null) ma.Start();
+            Process watched = p;
+            System.Threading.Timer guard = new System.Threading.Timer(delegate
+            {
+                if (current != null || stopping || gen != generation) return;
+                Log.Warn("Capture mode " + plan.Name + " gave no picture after 20 s, trying again");
+                try { if (!watched.HasExited) watched.Kill(); } catch { }
+            }, null, 20000, System.Threading.Timeout.Infinite);
             lock (gate)
             {
                 session++;
@@ -611,6 +621,7 @@ namespace Hindreel
                 }
             }
             catch (Exception ex) { if (!stopping) Log.Warn("Read: " + ex.Message); }
+            guard.Dispose();
             int code = -1;
             try
             {
